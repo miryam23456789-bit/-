@@ -1,40 +1,50 @@
-"""ממשק המשתמש עבור תרחיש חיפוש פריט יחיד."""
+"""ממשק משתמש מבוסס דפדפן לחיפוש פריט יחיד."""
 
-from dataclasses import dataclass
+import gradio as gr
 
-
-@dataclass(frozen=True)
-class UserRequest:
-    """בקשה גולמית שהזין המשתמש.
-
-    הטקסט מכיל את סוג הפריט ואת התקציב המרבי, לדוגמה:
-    "ספה, תקציב מקסימלי 1000 ש\"ח".
-    """
-
-    text: str
+if __package__:
+    from . import catalog, chat, matcher
+else:
+    import catalog
+    import chat
+    import matcher
 
 
-def read_request() -> UserRequest:
-    """קורא סוג רהיט ותקציב מהטרמינל ומחזיר אותם בבקשה אחת.
+def _search(item_type: str, max_budget: float | None) -> str:
+    """מחפש פריט מתאים באמצעות מודולי הליבה הקיימים."""
+    budget_text = "" if max_budget is None else str(max_budget)
+    try:
+        search_request = chat.parse_search_request(f"{item_type}|{budget_text}")
+    except ValueError as error:
+        return str(error)
 
-    Returns:
-        UserRequest: הבקשה הגולמית. טקסט ריק מציין שהמשתמש ביקש לצאת.
-    """
-    item_type = input("הקלידו סוג רהיט (או Enter לסיום): ").strip()
-    if not item_type:
-        return UserRequest(text="")
-
-    budget = input("הקלידו תקציב מרבי ב-NIS (או Enter לסיום): ").strip()
-    if not budget:
-        return UserRequest(text="")
-
-    return UserRequest(text=f"{item_type}|{budget}")
+    products = catalog.search_by_item_type(search_request.item_type)
+    match = matcher.find_one_within_budget(
+        products,
+        search_request.max_budget,
+    )
+    return chat.format_match_result(match)
 
 
-def show_result(result_text: str) -> None:
-    """מציג למשתמש את תוצאת החיפוש או הודעה שאין מוצר מתאים.
+def launch() -> None:
+    """יוצר את מסך החיפוש ומפעיל אותו בדפדפן."""
+    with gr.Blocks(title="HomeMind AI - MVP") as app:
+        gr.Markdown("# HomeMind AI - MVP")
+        item_type = gr.Textbox(
+            label="סוג הרהיט",
+            placeholder="למשל: ספה או sofa",
+        )
+        max_budget = gr.Number(
+            label="תקציב מקסימלי (ש״ח)",
+            precision=2,
+        )
+        search_button = gr.Button("חיפוש")
+        result = gr.Textbox(label="תוצאה", interactive=False)
 
-    Args:
-        result_text: מלל התוצאה שהוכן לתצוגה.
-    """
-    print(result_text)
+        search_button.click(
+            fn=_search,
+            inputs=[item_type, max_budget],
+            outputs=result,
+        )
+
+    app.launch(inbrowser=True)
