@@ -1,84 +1,68 @@
-"""מודול חיבור ל-Gemini לחילוץ בקשת חיפוש רהיט ותקציב."""
+"""עיבוד בקשות טבעיות והמרתן למידע מובנה."""
 
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-import json
-import os
-
-from dotenv import load_dotenv
-from openai import OpenAI
+import re
 
 if __package__:
     from .matcher import MatchResult
 else:
     from matcher import MatchResult
 
-load_dotenv(override=True)
-
-MODEL = "gemini-2.5-flash"
-
-INSTRUCTIONS = """
-אתה עוזר בחנות רהיטים. קרא את בקשת הלקוח והחזר רק JSON במבנה הבא:
-{"item_type": "sofa", "max_budget": 1000}
-
-כללים:
-- item_type יכול להיות רק: "sofa" (עבור ספה), "rug" (עבור שטיח), או "unknown" (לכל דבר אחר).
-- max_budget הוא מספר התקציב. אם הלקוח לא כתב תקציב, החזר -1.
-""".strip()
-
 
 @dataclass(frozen=True)
 class SearchRequest:
-    """בקשת חיפוש מובנית."""
+    """בקשת חיפוש מובנית לתרחיש הראשון."""
 
     item_type: str
     max_budget: Decimal
 
 
 def parse_search_request(user_text: str) -> SearchRequest:
-    """מפענח טקסט חופשי של משתמש לסוג רהיט ותקציב."""
-    text = user_text.strip()
-    if not text:
-        raise ValueError("יש להזין בקשה לחיפוש.")
+    """מחלץ סוג פריט ותקציב מקסימלי מהקלט המובנה של ה-UI.
 
-    client = OpenAI(
-        api_key=os.getenv("OPENAI_API_KEY", "").strip(),
-        base_url=os.getenv(
-            "OPENAI_BASE_URL",
-            "https://generativelanguage.googleapis.com/v1beta/openai/",
-        ).strip(),
+    Args:
+        user_text: סוג פריט ותקציב בפורמט "סוג|תקציב".
+
+    Returns:
+        SearchRequest: סוג הפריט והתקציב המאותר.
+
+    Raises:
+        ValueError: כאשר אין מספיק מידע כדי לבנות בקשה מוגדרת.
+    """
+    item_type, separator, budget_text = user_text.partition("|")
+    if not separator or not item_type.strip() or not budget_text.strip():
+        raise ValueError("יש להזין סוג רהיט ותקציב.")
+
+    # מאפשר להזין גם סכום עם מטבע, למשל "1000 NIS" או "1000 ש\"ח".
+    amount = re.fullmatch(
+        r"\s*(\d+(?:[.,]\d+)?)\s*(?:NIS|ש[\"'״]?ח|₪)?\s*",
+        budget_text,
+        flags=re.IGNORECASE,
     )
-
-    response = client.chat.completions.create(
-        model=MODEL,
-        temperature=0,
-        messages=[
-            {"role": "system", "content": INSTRUCTIONS},
-            {"role": "user", "content": text},
-        ],
-        response_format={"type": "json_object"},
-    )
-
-    data = json.loads(response.choices[0].message.content or "{}")
-    item_type = data.get("item_type", "unknown")
-    raw_budget = data.get("max_budget", -1)
-
-    if item_type not in ("sofa", "rug"):
-        raise ValueError("אנו מוכרים כרגע רק ספות (sofa) ושטיחים (rug).")
+    if amount is None:
+        raise ValueError("התקציב חייב להיות מספר חיובי.")
 
     try:
-        budget = Decimal(str(raw_budget))
+        max_budget = Decimal(amount.group(1).replace(",", "."))
     except InvalidOperation as error:
-        raise ValueError("התקציב חייב להיות מספר.") from error
+        raise ValueError("התקציב חייב להיות מספר חיובי.") from error
 
-    if budget <= 0:
-        raise ValueError("אנא ציינו תקציב חיובי (למשל: ספה עד 1000 שקל).")
+    if max_budget <= 0:
+        raise ValueError("התקציב חייב להיות מספר חיובי.")
 
-    return SearchRequest(item_type=item_type, max_budget=budget)
+    return SearchRequest(item_type=item_type.strip(), max_budget=max_budget)
 
 
 def format_match_result(match: MatchResult) -> str:
-    """מציג את תוצאת ההתאמה למשתמש."""
+    """ממיר תוצאת התאמה למלל מתאים להצגה למשתמש.
+
+    Args:
+        match: תוצאת מודול Matcher.
+
+    Returns:
+        str: פריט מתאים עם המחיר, או הודעה שאין מוצר מתאים.
+    """
     if match.product is None:
         return "No matching item found within budget"
-    return f"{match.product.name} - {match.product.price}"
+    return f"{match.product.name} - {match.product.price} NIS"
