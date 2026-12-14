@@ -1,3 +1,4 @@
+
 from dotenv import load_dotenv
 from openai import OpenAI, APIError
 from pydantic import BaseModel, ValidationError
@@ -13,6 +14,7 @@ class FurnitureRequest(BaseModel):
     item_type: Literal[
         "sofa",
         "rug",
+        "bundle",
         "missing",
         "unsupported"
     ]
@@ -31,15 +33,23 @@ from the entire conversation.
 Rules:
 - Understand requests written in Hebrew.
 - Supported furniture types: sofa, rug.
+- Use bundle when the user wants both a sofa and a rug.
+- Use bundle when the user asks for both and the
+  conversation clearly refers to a sofa and a rug.
+- For bundle, max_budget is the combined budget.
 - Remember previous requirements.
 - Update requirements when the user changes them.
 - Keep the previous budget even if the furniture
   type changes, unless the user changes the budget.
+- Keep the previous furniture selection when only
+  the budget changes.
 - If furniture type is missing, use missing.
-- If furniture type is unsupported, use unsupported.
+- If a requested furniture type is unsupported,
+  use unsupported.
 - Extract the maximum budget in Israeli shekels.
 - A standalone number can specify the budget.
 - If budget is missing or invalid, return null.
+- Zero and negative budgets are invalid.
 - Do not invent information.
 - Do not recommend products.
 - Classify the intent of the latest user message.
@@ -48,6 +58,20 @@ Rules:
 - Use unrelated for messages unrelated to furniture search.
 - An unsupported furniture type is still a furniture_request.
 - Unrelated messages must not change previous requirements.
+
+Examples:
+
+User: אני רוצה ספה ושטיח עד 1000 שקל
+item_type: bundle
+max_budget: 1000
+
+User: אני רוצה ספה עד 1500 שקל
+item_type: sofa
+max_budget: 1500
+
+User: אני רוצה שטיח עד 500 שקל
+item_type: rug
+max_budget: 500
 """
 
 
@@ -57,7 +81,8 @@ class FurnitureAnalysisError(Exception):
 
 class FurnitureAnalyzer:
 
-    def __init__(self):
+    def __init__(self, history=None):
+
         load_dotenv(override=True)
 
         self._client = OpenAI(
@@ -70,6 +95,9 @@ class FurnitureAnalyzer:
                 "role": "system",
                 "content": SYSTEM_PROMPT
             }
+        ] + [
+            message.copy()
+            for message in (history or [])
         ]
 
         self.last_total_tokens = None
@@ -124,3 +152,245 @@ class FurnitureAnalyzer:
             self.last_total_tokens = response.usage.total_tokens
 
         return result
+
+    def get_history(self):
+
+        return [
+            message.copy()
+            for message in self._messages[1:]
+        ]
+
+DESIGN_PROMPT = """
+You are HomeMind AI, a friendly personal
+interior design and furniture shopping assistant.
+
+Your goal is to help users design their homes.
+
+Rules:
+- Answer naturally in Hebrew.
+- Maintain a friendly and helpful conversation.
+- Remember the user's preferences, budget,
+  design style and previous requests.
+- Give advice about colors, furniture, lighting,
+  room layouts, materials and design styles.
+- Ask relevant questions when information is missing.
+- Do not force every message into a product search.
+- Use tools only when actual catalog data is needed.
+- Never invent products, prices, stores or links.
+- The current local catalog supports sofas and rugs only.
+- You may discuss other furniture as general design advice.
+- If the user wants both a sofa and a rug, use search_bundle.
+- Adding a rug to a sofa request means a combined purchase.
+- Respect the combined budget.
+- Never invent a missing budget.
+- Zero and negative budgets are invalid.
+- Use only the actual tool results for catalog recommendations.
+- Distinguish the total price from the available budget.
+- Do not claim purchases were made.
+- Keep answers conversational, practical and clear.
+"""
+
+
+DESIGN_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "search_furniture",
+            "description": (
+                "Find one sofa or rug in the local "
+                "catalog within the available budget."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "item_type": {
+                        "type": "string",
+                        "enum": ["sofa", "rug"]
+                    },
+                    "max_budget": {
+                        "type": "number"
+                    }
+                },
+                "required": ["item_type", "max_budget"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_bundle",
+            "description": (
+                "Find a sofa and a rug together "
+                "within one combined budget."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "max_budget": {
+                        "type": "number"
+                    }
+                },
+                "required": ["max_budget"]
+            }
+        }
+    }
+]
+
+
+def design_reply(user_text, history=None):
+
+    import json
+
+    from .tools import search_furniture, search_bundle
+
+    load_dotenv(override=True)
+
+    client = OpenAI(
+        timeout=30.0,
+        max_retries=0
+    )
+
+    messages = [
+        {
+            "role": "system",
+            "content": DESIGN_PROMPT
+        }
+    ] + (history or []) + [
+        {
+            "role": "user",
+            "content": user_text
+        }
+    ]
+
+    response = client.chat.completions.create(
+        model=MODEL,
+        messages=messages,
+        tools=DESIGN_TOOLS,
+        tool_choice="auto"
+    )
+
+    message = response.choices[0].message
+
+    if message.tool_calls:
+
+        calls = message.tool_calls
+
+        if len(calls) != 1:
+            answer = (
+                "האם לחפש את כל הרהיטים יחד "
+                "במסגרת תקציב משותף?"
+            )
+
+            messages.append({
+                "role": "assistant",
+                "content": answer
+            })
+
+            return answer, messages[1:]
+
+        messages.append(
+            message.model_dump(
+                mode="json",
+                exclude_none=True
+            )
+        )
+
+        tool_call = calls[0]
+
+        print("Selected tool:", tool_call.function.name)
+
+        try:
+
+            arguments = json.loads(
+                tool_call.function.arguments
+            )
+
+            if not isinstance(arguments, dict):
+                raise ValueError("Invalid arguments")
+
+            budget = arguments.get("max_budget")
+
+            if (
+                type(budget) not in (int, float)
+                or not math.isfinite(budget)
+                or budget <= 0
+            ):
+                raise ValueError("Invalid budget")
+
+            if tool_call.function.name == "search_furniture":
+
+                result = search_furniture(**arguments)
+
+            elif tool_call.function.name == "search_bundle":
+
+                result = search_bundle(**arguments)
+
+            else:
+                result = {
+                    "error": "Unknown tool"
+                }
+
+        except (ValueError, TypeError, OverflowError):
+
+            result = {
+                "error": "Invalid search parameters",
+                "message": (
+                    "Ask the user to clarify the furniture "
+                    "request and provide a positive budget."
+                )
+            }
+
+        print("Tool result:", result)
+
+        messages.append({
+            "role": "tool",
+            "tool_call_id": tool_call.id,
+            "content": json.dumps(
+                result,
+                ensure_ascii=False
+            )
+        })
+
+        final_response = client.chat.completions.create(
+            model=MODEL,
+            messages=messages
+        )
+
+        answer = final_response.choices[0].message.content
+
+        if not answer:
+
+            if result.get("error"):
+                answer = "תוכלי להבהיר מה תרצי לחפש ומה התקציב?"
+
+            elif not result.get("found"):
+                answer = "לא מצאתי מוצר מתאים בתקציב שלך."
+
+            elif "products" in result:
+                answer = "\n\n".join(
+                    f"{p['name']} - {p['price']} ₪"
+                    for p in result["products"]
+                )
+                answer += (
+                    f"\n\nסה״כ: {result['total_price']} ₪"
+                    f"\nיתרה: {result['remaining_budget']} ₪"
+                )
+
+            else:
+                answer = (
+                    f"מצאתי {result['name']} "
+                    f"במחיר {result['price']} ₪."
+                )
+
+    else:
+
+        answer = message.content or (
+            "תוכלי לספר לי קצת יותר על מה שאת מחפשת?"
+        )
+
+    messages.append({
+        "role": "assistant",
+        "content": answer
+    })
+
+    return answer, messages[1:]
