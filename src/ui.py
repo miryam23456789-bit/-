@@ -6,7 +6,7 @@ import inspect
 from openai import OpenAIError
 
 from src import catalog, chat, matcher
-from src.llm import design_reply
+from src.llm import design_reply, design_reply_with_image
 
 
 def _search(item_type, max_budget):
@@ -32,20 +32,37 @@ def _search(item_type, max_budget):
     return chat.format_match_result(match)
 
 
-def _chat_turn(user_text, state):
+def _chat_turn(user_text, image_path, state):
 
     display = state["display"]
     history = state["history"]
 
-    if not user_text or not user_text.strip():
-        return "", display, state
+    user_text = (user_text or "").strip()
+
+    if not user_text and not image_path:
+        return "", None, display, state
+
+    if not user_text:
+        user_text = "נתח את החדר שבתמונה והצע שיפורים."
+
+    display_text = user_text
+
+    if image_path:
+        display_text = "📷 צורפה תמונה\n\n" + user_text
 
     try:
 
-        answer, history = design_reply(
-            user_text,
-            history
-        )
+        if image_path:
+            answer, history = design_reply_with_image(
+                user_text,
+                image_path,
+                history
+            )
+        else:
+            answer, history = design_reply(
+                user_text,
+                history
+            )
 
     except OpenAIError as error:
 
@@ -60,10 +77,23 @@ def _chat_turn(user_text, state):
             "נסי לשלוח שוב את ההודעה."
         )
 
+        gr.Warning(answer)
+
+        return user_text, image_path, display, state
+
+    except (ValueError, OSError):
+
+        gr.Warning(
+            "לא ניתן לעבד את התמונה. "
+            "בחרי תמונת JPG, PNG או WEBP עד 5MB."
+        )
+
+        return user_text, image_path, display, state
+
     display = display + [
         {
             "role": "user",
-            "content": user_text
+            "content": display_text
         },
         {
             "role": "assistant",
@@ -76,12 +106,12 @@ def _chat_turn(user_text, state):
         "history": history
     }
 
-    return "", display, new_state
+    return "", None, display, new_state
 
 
 def _reset_chat():
 
-    return "", [], {
+    return "", None, [], {
         "display": [],
         "history": []
     }
@@ -111,17 +141,35 @@ def launch():
 
             chatbot = gr.Chatbot(
                 label="HomeMind AI",
-                height=500,
+                height=450,
                 **chatbot_options
             )
 
-            user_text = gr.Textbox(
-                label="בואי נדבר על הבית שלך",
-                placeholder=(
-                    "ספרי לי על החדר שלך, "
-                    "הסגנון שאת אוהבת ומה תרצי לשנות..."
-                ),
-                lines=2
+            with gr.Row():
+
+                with gr.Column(scale=3):
+
+                    user_text = gr.Textbox(
+                        label="בואי נדבר על הבית שלך",
+                        placeholder=(
+                            "ספרי לי על החדר שלך, "
+                            "הסגנון שאת אוהבת ומה תרצי לשנות..."
+                        ),
+                        lines=4
+                    )
+
+                with gr.Column(scale=1):
+
+                    room_image = gr.Image(
+                        label="העלאת תמונה של החדר",
+                        type="filepath",
+                        sources=["upload"],
+                        height=180
+                    )
+
+            gr.Markdown(
+                "ניתן לצרף תמונה כדי לקבל ייעוץ מותאם לחדר. "
+                "התמונה תישלח ל-Gemini לצורך ניתוח."
             )
 
             with gr.Row():
@@ -141,18 +189,37 @@ def launch():
                     user_text.submit
                 ],
                 fn=_chat_turn,
-                inputs=[user_text, state],
-                outputs=[user_text, chatbot, state]
+                inputs=[
+                    user_text,
+                    room_image,
+                    state
+                ],
+                outputs=[
+                    user_text,
+                    room_image,
+                    chatbot,
+                    state
+                ]
             )
 
             reset_button.click(
                 fn=_reset_chat,
-                outputs=[user_text, chatbot, state]
+                outputs=[
+                    user_text,
+                    room_image,
+                    chatbot,
+                    state
+                ]
             )
 
             chatbot.clear(
                 fn=_reset_chat,
-                outputs=[user_text, chatbot, state]
+                outputs=[
+                    user_text,
+                    room_image,
+                    chatbot,
+                    state
+                ]
             )
 
         with gr.Tab("חיפוש רגיל"):

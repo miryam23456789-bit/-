@@ -394,3 +394,55 @@ def design_reply(user_text, history=None):
     })
 
     return answer, messages[1:]
+
+
+def design_reply_with_image(user_text, image_path, history=None):
+
+    import base64
+    import mimetypes
+    from pathlib import Path
+
+    if not image_path:
+        return design_reply(user_text, history)
+
+    path = Path(image_path)
+
+    mime_type = mimetypes.guess_type(str(path))[0]
+
+    if mime_type not in (
+        "image/jpeg",
+        "image/png",
+        "image/webp"
+    ):
+        raise ValueError("Unsupported image format")
+
+    if path.stat().st_size > 5 * 1024 * 1024:
+        raise ValueError("Image is too large")
+
+    image_data = base64.b64encode(
+        path.read_bytes()
+    ).decode("utf-8")
+
+    image_url = f"data:{mime_type};base64,{image_data}"
+
+    content = [
+        {
+            "type": "text",
+            "text": (
+                (user_text or "נתח את החדר שבתמונה")
+                + "\nAnalyze the visible room. "
+                "Do not invent exact measurements. "
+                "Mention uncertainty when necessary. "
+                "Answer in Hebrew."
+            )
+        },
+        {
+            "type": "image_url",
+            "image_url": {
+                "url": image_url
+            }
+        }
+    ]
+
+    return design_reply(content, history)
+    
