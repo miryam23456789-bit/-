@@ -1,4 +1,4 @@
-"""Deterministic catalog tools. No model calculations or live shopping."""
+"""Deterministic demo catalog and budget-checked online shopping tools."""
 from decimal import Decimal, InvalidOperation
 from itertools import product as combinations
 from .catalog import normalize_item_type, search_by_item_type, SUPPORTED_STYLES
@@ -123,10 +123,10 @@ def search_online_products(item_type, max_budget, style=None, *, candidate_pool=
     budget = _budget(max_budget)
     kind = normalize_item_type(item_type)
     terms = {
-        'sofa': ('ספה לסלון', ('ספה', 'ספות', 'ספת')),
-        'rug': ('שטיח לסלון', ('שטיח',)),
-        'table': ('שולחן קפה לסלון', ('שולחן', 'שולחנות')),
-        'lamp': ('מנורת עמידה לסלון', ('מנורת עמידה', 'מנורת רצפה', 'מנורה עומדת')),
+        'sofa': ('ספה דו מושבית לסלון' if budget <= 3000 else 'ספה לסלון', ('ספה', 'ספות', 'ספת', 'סלון דו', 'סלון תלת', 'מערכת ישיבה', 'sofa', 'couch', 'loveseat')),
+        'rug': ('שטיח לסלון', ('שטיח', 'rug', 'carpet')),
+        'table': ('שולחן קפה לסלון', ('שולחן', 'שולחנות', 'coffee table')),
+        'lamp': ('מנורת עמידה לסלון', ('מנורת עמידה', 'מנורת רצפה', 'מנורה עומדת', 'floor lamp')),
         'curtain': ('וילונות לסלון', ('וילון', 'וילונות')),
         'armchair': ('כורסה לסלון', ('כורס', 'כורסת')),
         'shelf': ('מדף קיר לסלון', ('מדף', 'מדפי', 'מדפים')),
@@ -135,14 +135,27 @@ def search_online_products(item_type, max_budget, style=None, *, candidate_pool=
     if kind not in terms or (style is not None and style not in styles):
         raise ValueError('Unsupported search filters.')
     query, keywords = terms[kind]
-    if style:
-        query += ' ' + styles[style]
+    # Keep the provider query broad; style is a soft preference, not a hard filter.
+    # A single query per category keeps the free-tier usage bounded.
+    style_hints = {
+        'warm_modern': {
+            'sofa': ('בז', 'טאופ', 'חול', 'שמנת', 'בד ארוג', 'פשתן', 'beige', 'taupe'),
+            'rug': ('בז', 'חול', 'טאופ', 'ארוג', 'טקסטור', 'יוטה', 'טבעי', 'beige'),
+            'table': ('אלון', 'עץ', 'עגול', 'טבעי', 'oak', 'wood'),
+            'lamp': ('פליז', 'זהב', 'פשתן', 'בד', 'חם', 'brass'),
+            'curtain': ('פשתן', 'בז', 'שמנת', 'חול', 'linen'),
+            'armchair': ('זית', 'בז', 'טאופ', 'בד', 'olive'),
+            'shelf': ('אלון', 'עץ', 'טבעי', 'oak'),
+        },
+    }
+    hints = style_hints.get(style, {}).get(kind, ()) or ((styles[style],) if style else ())
+    print('Shopping query:', kind, query, 'budget:', float(budget), 'style:', style)
     load_dotenv(Path(__file__).resolve().parent.parent / '.env', override=True)
     key = os.getenv('SERPAPI_API_KEY', '').strip()
 
     def fallback(reason):
         print('Online search fallback:', reason)
-        item = search_furniture(kind, float(budget), style)
+        item = search_furniture(kind, float(budget), style, selection='design' if style else 'lowest_price')
         return {'found': item['found'], 'source': 'demo', 'reason': reason,
                 'products': [item] if item['found'] else []}
 
@@ -177,31 +190,49 @@ def search_online_products(item_type, max_budget, style=None, *, candidate_pool=
         return fallback('connection_error')
     results = []
     seen = set()
+    rejected = {'missing_fields': 0, 'price_or_currency': 0, 'accessory_or_payment': 0, 'category': 0, 'link': 0, 'duplicate': 0}
+    category_examples = []
     for row in rows:
         if not isinstance(row, dict):
             continue
         title, shop, raw_price = (row.get(k) for k in ('title','source','price'))
         price = row.get('extracted_price')
         if not all(isinstance(x,str) and x.strip() for x in (title,shop,raw_price)):
+            rejected['missing_fields'] += 1
             continue
         if type(price) not in (int,float) or not math.isfinite(price) or not 0 < price <= budget or '₪' not in raw_price:
+            rejected['price_or_currency'] += 1
             continue
-        if row.get('installment') or row.get('unit_price') or any(x in title for x in ('תשלומים','כיסוי לספה','כיסוי ספה','רגל לספה','רגליים לספה','דוגמית')):
+        import unicodedata
+        text = ''.join(c for c in unicodedata.normalize('NFKD', title.casefold()) if not unicodedata.combining(c))
+        if row.get('installment') or row.get('unit_price') or any(x in text for x in ('תשלומים','כיסוי לספה','כיסוי ספה','רגל לספה','רגליים לספה','דוגמית','כרית לספה','כריות לספה','sofa cover','sofa legs','slipcover','replacement cover')):
+            rejected['accessory_or_payment'] += 1
             continue
-        if not any(word in title for word in keywords):
+        if not any(word in text for word in keywords):
+            rejected['category'] += 1
+            if len(category_examples) < 4:
+                category_examples.append(title[:120])
             continue
-        if kind == 'table' and ('אוכל' in title or not any(x in title for x in ('קפה','סלון'))):
+        if kind == 'table' and (any(x in text for x in ('אוכל', 'dining')) or not any(x in text for x in ('קפה','סלון','coffee table'))):
+            rejected['category'] += 1
             continue
         link = https_url(row.get('product_link')) or https_url(row.get('link'))
         if not link:
+            rejected['link'] += 1
             continue
         signature = (' '.join(title.casefold().split()), shop.casefold().strip())
         if signature in seen:
+            rejected['duplicate'] += 1
             continue
         seen.add(signature)
         results.append({'name':title[:300], 'item_type':kind, 'price':float(price),
                         'store':shop[:150], 'url':link, 'image_url':https_url(row.get('thumbnail')),
                         'demo':False})
+    print('Shopping raw results:', len(rows), 'Rejected:', rejected)
+    if category_examples:
+        print('Category rejected examples:', category_examples)
+    # Stable ranking: prefer visible style cues, preserve provider order on ties.
+    results.sort(key=lambda item: -sum(h.casefold() in item['name'].casefold() for h in hints))
     print('Shopping matches:', len(results))
     if not results:
         return fallback('no_budget_matches')
@@ -231,25 +262,181 @@ def search_online_bundle(item_types, max_budget, style=None):
     groups = []
     for kind in kinds:
         result = search_online_products(kind, float(budget), style, candidate_pool=True)
-        if result.get("source") != "online" or not result.get("found"):
-            return fallback("incomplete_online_bundle")
-        groups.append(result["products"])
-    # Provider order approximates relevance. It does not establish style or fit.
-    # Search over full candidate groups, not merely their first three results.
+        if result.get("source") == "online" and result.get("found"):
+            groups.append((kind, result["products"]))
+        else:
+            print("Online category unavailable:", kind, result.get("reason"))
+    # Try full coverage first; if it is not affordable, keep as many real offers
+    # as possible. Never silently mix demo and real products in a shopping cart.
+    if not groups:
+        return fallback("no_online_categories")
     def cost(items):
-        return sum((Decimal(str(item["price"])) for _, item in items), Decimal("0"))
-    feasible = (items for items in product(*(list(enumerate(group)) for group in groups)) if cost(items) <= budget)
-    selected = min(feasible, key=lambda items: (sum(rank for rank, _ in items), cost(items)), default=None)
-    if selected is None:
+        return sum((Decimal(str(item["price"])) for _, item in items if item is not None), Decimal("0"))
+    choices = [list(enumerate(group)) + [(0, None)] for _, group in groups]
+    feasible = (items for items in product(*choices) if cost(items) <= budget)
+    selected = min(feasible, key=lambda items: (
+        -sum(item is not None for _, item in items),
+        sum(rank for rank, item in items if item is not None), cost(items)), default=None)
+    if selected is None or not any(item is not None for _, item in selected):
         return fallback("combined_online_price_exceeds_budget")
+    products = [item for _, item in selected if item is not None]
+    missing = [kind for kind in kinds if kind not in {item["item_type"] for item in products}]
     total = cost(selected)
+    print("Online bundle selected:", [item["item_type"] for item in products], "missing:", missing)
     return {"found": True, "source": "online", "bundle": True,
-            "products": [item for _, item in selected], "total_price": float(total),
-            "remaining_budget": float(budget-total)}
+            "partial": bool(missing), "missing_categories": missing,
+            "products": products, "total_price": float(total), "remaining_budget": float(budget-total)}
+
+
+# Local snapshot collected once with build_product_catalog.py. No API requests.
+SAVED_TYPES = ("sofa", "rug", "table", "lamp", "ceiling_lamp", "desk_lamp", "armchair", "shelf", "plant", "curtain", "bed", "wall_art", "mirror", "chair", "dining_table", "cushion", "accessory")
+SAVED_LABELS = dict(zip(SAVED_TYPES, ("ספה", "שטיח", "שולחן סלון", "מנורת עמידה", "תאורת תקרה", "מנורת שולחן", "כורסה", "מדף", "עציץ", "וילונות", "מיטה", "תמונת קיר", "מראה", "כיסא", "שולחן אוכל", "כרית נוי", "אקססוריז")))
+
+
+def _snapshot_quality(row, living_bundle):
+    """Reject obvious non-purchase listings and known undersized living-room rugs.
+
+    Title-based dimensions are hints, not verified measurements. Unknown sizes
+    remain eligible; the customer still needs to confirm fit before purchase.
+    """
+    import re
+    name = row["name"]
+    combined = (name + " " + row["store"]).casefold()
+    if re.search(r"השכר[הת]|להשכרה|\brent(?:al|als)?\b|\bfor hire\b", combined):
+        return False, "rental", ""
+    dimensions = ""
+    if row["item_type"] == "rug":
+        # Recognize pairs such as 60x120, 160 × 230 cm, 120*170.
+        # Do not interpret explicit metre/millimetre/inch units as centimetres.
+        pairs = re.findall(r"(?<![\d.,])([1-9]\d{1,2})\s*[xX×*]\s*([1-9]\d{1,2})(?![\d.,])\s*(cm|ס[״\"׳']?מ|mm|מ[״\"׳']?מ|meters?|metres?|inch(?:es)?|in\b|m\b)?", name, flags=re.I)
+        sizes = []
+        for a,b,unit in pairs:
+            if unit and unit.casefold() != "cm" and not unit.startswith("ס"):
+                continue
+            a,b = int(a),int(b)
+            if 30 <= min(a,b) and max(a,b) <= 500:
+                sizes.append((a,b))
+        # Multiple sizes may be variants; don't assert which price applies.
+        if len(sizes) == 1:
+            a,b = sizes[0]
+            dimensions = f"{a} × {b} cm (title hint)"
+            if living_bundle and (min(a,b) < 100 or max(a,b) < 160):
+                return False, "small_living_rug", dimensions
+        elif living_bundle and sizes and all(min(a,b)<100 or max(a,b)<160 for a,b in sizes):
+            return False, "small_living_rug", ""
+    return True, "", dimensions
+
+
+def search_saved_catalog(item_types, max_budget, style=None):
+    """One to five categories; select under a shared budget from the saved snapshot."""
+    import json
+    from pathlib import Path
+    from urllib.parse import urlsplit
+    budget = _budget(max_budget)
+    if (not isinstance(item_types, list) or not 1 <= len(item_types) <= 5
+            or any(not isinstance(k, str) or k not in SAVED_TYPES for k in item_types)
+            or len(set(item_types)) != len(item_types)):
+        raise ValueError("Use one to five distinct saved catalog categories.")
+    if style is not None and style not in (*SUPPORTED_STYLES, "boho"):
+        raise ValueError("Unsupported style.")
+    path = Path(__file__).resolve().parent.parent / "product_catalog.json"
+    def empty(reason):
+        return {"found": False, "source": "snapshot", "bundle": len(item_types)>1,
+                "products": [], "missing_categories": item_types, "reason": reason}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("schema_version") != 1 or not isinstance(data.get("products"), list):
+            raise ValueError("Invalid schema")
+    except (OSError, ValueError, TypeError, AttributeError):
+        print("Saved catalog unavailable or invalid")
+        return empty("catalog_unavailable")
+    def safe_link(value):
+        if not isinstance(value, str) or len(value)>4096 or any(ord(c)<32 for c in value):
+            return False
+        try:
+            u = urlsplit(value)
+            return u.scheme == "https" and bool(u.hostname) and not u.username and not u.password
+        except ValueError:
+            return False
+    def tags(row, key):
+        raw = row.get(key)
+        return [x[:80] for x in raw if isinstance(x,str) and x.strip()][:12] if isinstance(raw,list) else []
+    # These scores are title-derived hints, not a verified visual assessment.
+    warm_colors = {"taupe", "beige", "cream", "brown", "olive", "gold"}
+    warm_materials = {"oak", "wood", "linen", "brass", "jute", "fabric"}
+    def score(row):
+        if not style:
+            return 0
+        result = 6 * (style in row["styles"])
+        if style == "warm_modern":
+            result += 2 * ("modern" in row["styles"])
+            result += 2 * bool(set(row["color_tags"]) & warm_colors)
+            result += 3 * bool(set(row["material_tags"]) & warm_materials)
+            result -= 2 * bool(set(row["color_tags"]) & {"white", "black"})
+        elif style == "scandinavian":
+            result += 2 * bool(set(row["color_tags"]) & {"beige", "cream", "white"})
+            result += 2 * bool(set(row["material_tags"]) & {"oak", "wood", "linen"})
+        return result
+    groups = {k: [] for k in item_types}
+    living_bundle = "rug" in item_types and bool({"sofa", "table"} & set(item_types))
+    quality_rejected = {"rental": 0, "small_living_rug": 0}
+    seen = set()
+    for row in data["products"]:
+        if not isinstance(row, dict) or not isinstance(row.get("item_type"), str) or row.get("item_type") not in groups or row.get("currency") != "ILS" or row.get("demo") is not False:
+            continue
+        if not all(isinstance(row.get(k),str) and row[k].strip() for k in ("id","name","store")):
+            continue
+        if row["id"] in seen or not safe_link(row.get("url")) or not safe_link(row.get("image_url")):
+            continue
+        if type(row.get("price")) not in (int,float):
+            continue
+        try:
+            price = _budget(row["price"])
+        except ValueError:
+            continue
+        if price > budget:
+            continue
+        eligible, reason, dimensions = _snapshot_quality(row, living_bundle)
+        if not eligible:
+            quality_rejected[reason] += 1
+            continue
+        seen.add(row["id"])
+        item = {k: row[k] for k in ("id","item_type","url","image_url")}
+        item.update(name=row["name"][:300], store=row["store"][:150], price=float(price),
+                    demo=False, source="google_shopping_snapshot", collected_at=str(row.get("collected_at") or "")[:40],
+                    styles=tags(row,"styles"), color_tags=tags(row,"color_tags"), material_tags=tags(row,"material_tags"))
+        item.update(color=", ".join(item["color_tags"]), material=", ".join(item["material_tags"]), dimensions=dimensions)
+        groups[row["item_type"]].append((score(item),price,item))
+    print("Saved catalog loaded:", len(data["products"]), "Matching candidates:", {k:len(v) for k,v in groups.items()})
+    print("Saved catalog quality rejected:", quality_rejected)
+    if len(item_types)==1:
+        choices = sorted(groups[item_types[0]],key=lambda x:(-x[0],x[1],x[2]["id"]))[:3]
+        if not choices:
+            return empty("no_budget_matches")
+        return {"found":True,"source":"snapshot","products":[x[2] for x in choices]}
+    # Dynamic programming: for each (coverage, style score) retain only
+    # the cheapest partial bundle. Avoid a 60**5 Cartesian product.
+    states = {(0,0): (Decimal("0"), [])}
+    for kind in item_types:
+        next_states = dict(states)  # skipping a category is allowed, explicitly reported
+        for (count, points), (cost, chosen) in states.items():
+            for rank, price, item in groups[kind]:
+                total = cost + price
+                key = (count+1, points+rank)
+                if total <= budget and (key not in next_states or total < next_states[key][0]):
+                    next_states[key] = (total, chosen+[item])
+        states = next_states
+    key = max(states, key=lambda k:(k[0],k[1],-states[k][0]))
+    total, selected = states[key]
+    if not selected:
+        return empty("no_budget_matches")
+    missing = [k for k in item_types if k not in {p["item_type"] for p in selected}]
+    return {"found":True,"source":"snapshot","bundle":True,"partial":bool(missing),
+            "missing_categories":missing,"products":selected,"total_price":float(total),"remaining_budget":float(budget-total)}
 
 def format_online_results(result):
     """Render provider fields deterministically instead of letting the LLM invent URLs."""
-    from urllib.parse import quote
+    from urllib.parse import quote, urlsplit
     from .visualizer import is_product_thumbnail
     def clean(text):
         return ''.join(c for c in str(text) if c.isprintable() and c not in '<>[]`*_\\')
@@ -262,15 +449,30 @@ def format_online_results(result):
         if result.get('bundle') and result.get('found'):
             text += f"\n\n**סה״כ להמחשה:** {result['total_price']:,.2f} ₪ | יתרה: {result['remaining_budget']:,.2f} ₪"
         return text if result['products'] else 'לא נמצאו הצעות מתאימות בתקציב, גם לא בקטלוג ההדגמה.'
-    lines = ['**המוצר שנבחר — Google Shopping**' if result.get('selected_single') else '**חבילת מוצרים — תוצאות Google Shopping**' if result.get('bundle') else '**אפשרויות לקנייה — תוצאות Google Shopping**']
+    if result.get('source') == 'snapshot' and not result.get('found'):
+        return ('המאגר המקומי חסר או לא תקין. אפשר לבקש חיפוש חי או קטלוג הדגמה.' if result.get('reason') == 'catalog_unavailable' else 'לא נמצאו מוצרים מתאימים במאגר השמור במסגרת התקציב. אפשר לבקש חיפוש חי או לשנות את הדרישות.')
+    lines = ['**המוצר שנבחר — Google Shopping**'  if result.get('selected_single') else '**חבילת מוצרים — תוצאות Google Shopping**' if result.get('bundle') else '**אפשרויות לקנייה — תוצאות Google Shopping**']
+    if result.get('partial'):
+        lines[0] = '**חבילת מוצרים חלקית — תוצאות Google Shopping**'
+    if result.get('source') == 'snapshot':
+        lines[0] = lines[0].replace('תוצאות Google Shopping', 'המאגר השמור').replace('Google Shopping','המאגר השמור')
     for item in result['products']:
-        line = f"- **{clean(item['name'])}** — {item['price']:,.2f} ₪ | {clean(item['store'])} | [למוצר בגוגל]({url(item['url'])})"
-        if item['image_url']:
-            line += f" | [תמונת מוצר]({url(item['image_url'])})"
+        host = urlsplit(item["url"]).hostname or ""
+        link_label = "למוצר בגוגל" if host == "google.com" or host.startswith("www.google.") else "למוצר"
+        line = f"- **{clean(item['name'])}** — {item['price']:,.2f} ₪ | {clean(item['store'])} | [{link_label}]({url(item['url'])})"
         if is_product_thumbnail(item.get('image_url')):
             line = f"![תמונת המוצר]({url(item['image_url'])})\n\n" + line
+        elif item.get('image_url'):
+            line += f" | [תמונת מוצר]({url(item['image_url'])})"
         lines.append(line)
     if result.get('bundle'):
         lines.append(f"**סה״כ מוצרים:** {result['total_price']:,.2f} ₪ | **יתרה:** {result['remaining_budget']:,.2f} ₪")
+    if result.get('partial'):
+        labels = {'sofa':'ספה','rug':'שטיח','table':'שולחן סלון','lamp':'מנורת עמידה','curtain':'וילונות','armchair':'כורסה','shelf':'מדף'}
+        missing = ', '.join(SAVED_LABELS.get(k, k) for k in result['missing_categories'])
+        lines.append('**לא נמצאה הצעה מתאימה במסגרת החבילה עבור:** ' + missing + '. הפריטים האלה אינם כלולים במחיר; אם תיווצר הדמיה, הריהוט הקיים בקטגוריות האלה יישמר ככל האפשר.')
+    if result.get('source') == 'snapshot':
+        dates = sorted({p.get('collected_at','')[:10] for p in result['products'] if p.get('collected_at')})
+        lines.append('מחירים שנאספו מראש' + (' (' + ' / '.join(dates) + ')' if dates else '') + '; לא בדיקה בזמן אמת. התאמת הסגנון לפי תגיות משם המוצר בלבד.')
     lines.append('המחירים כפי שהוצגו בחיפוש; יש לבדוק מידה, זמינות, מחיר סופי ומשלוח בחנות.' + ('' if result.get('bundle') else ' אלה חלופות, לא סל מוצרים מצטבר.'))
     return '\n\n'.join(lines)

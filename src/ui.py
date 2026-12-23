@@ -3,14 +3,27 @@
 import gradio as gr
 import inspect
 import tempfile
+import io
+from html import escape
+from urllib.parse import urlsplit
+from PIL import Image
 from pathlib import Path
 from openai import OpenAIError
 from src import catalog, chat, matcher
+from src.design_plan import DesignPlan, summary_html, update_palette, palette_html
 from src.llm import design_reply, design_reply_with_image
-from src.visualizer import prepare_room_image, generate_room_design, VisualizationError
+from src.visualizer import prepare_room_image, generate_room_design, VisualizationError, is_product_thumbnail
 
 # עיצוב הממשק בלבד: צבעים, טיפוגרפיה ובועות השיחה.
 CSS = """
+.hm-plan {background:#fffdf8;border:1px solid #e4dfd4;border-radius:16px;padding:16px;text-align:right;color:#293c34;}
+.hm-plan h3 {margin:0 0 5px;font-size:20px;}
+.hm-plan h3 small,.hm-plan p {font-size:12px;color:#657267;}
+.hm-metrics {display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:12px 0;}
+.hm-metrics div {background:#f1eee5;border-radius:10px;padding:12px;}
+.hm-metrics small,.hm-metrics strong {display:block;}
+.hm-metrics strong {font-size:20px;margin-top:5px;direction:rtl;}
+.hm-plan progress {width:100%;height:12px;accent-color:#63785d;}
 :root { --hm-ink:#293c34; --hm-muted:#6f786b; --hm-line:#e4dfd4; }
 html, body, gradio-app { background:#f4f1e9 !important; }
 gradio-app { width:100% !important; max-width:none !important; }
@@ -92,6 +105,54 @@ gradio-app { width:100% !important; max-width:none !important; }
 }
 """
 
+CSS += """
+#home-header {min-height:74px;padding:15px 24px;}
+#home-header .brand {font-size:34px;}
+#hm-shell {max-width:1560px !important;}
+#workspace {align-items:flex-start !important;gap:16px !important;}
+#chat-panel {flex:1 1 0 !important;min-width:300px !important;position:sticky;top:12px;}
+#studio-panel {flex:2.1 1 0 !important;min-width:0 !important;gap:16px !important;}
+.hm-plan {padding:18px 20px;}
+.hm-plan progress {appearance:none;border:0;background:#deded0;border-radius:20px;overflow:hidden;}
+.hm-plan progress::-webkit-progress-bar {background:#deded0;border-radius:20px;}
+.hm-plan progress::-webkit-progress-value {background:#63785d;border-radius:20px;}
+.hm-plan progress::-moz-progress-bar {background:#63785d;border-radius:20px;}
+.hm-section-title {display:flex;align-items:center;gap:10px;direction:rtl;text-align:right;margin:2px 0 8px;}
+.hm-section-title .hm-icon {width:34px;height:34px;background:#e7ebdf;border-radius:10px;display:grid;place-items:center;color:#4d674d;flex-shrink:0;}
+.hm-icon svg {width:19px;height:19px;}
+.hm-section-title h2 {font-size:19px;margin:0;color:#293c34;}
+.hm-section-title p {font-size:12px;color:#657267;margin:3px 0 0;}
+#room-comparison {gap:10px;direction:rtl;}
+#room-comparison .block {border:1px solid #e4dfd4 !important;border-radius:12px !important;overflow:hidden;}
+#room-comparison img {object-fit:contain !important;}
+.hm-product-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;direction:rtl;}
+.hm-product {border:1px solid #e4dfd4;background:#fffdf8;border-radius:14px;overflow:hidden;display:flex;flex-direction:column;min-width:0;}
+.hm-product-image {position:relative !important; width:100% !important; height:180px !important; min-height:180px !important; max-height:180px !important; flex:0 0 180px !important; overflow:hidden !important; box-sizing:border-box; background:#f0ede5;display:flex;align-items:center;justify-content:center;color:#7c8875;text-align:center;}
+.hm-product-image img {position:absolute !important; inset:0 !important; width:100% !important; height:100% !important; min-width:0 !important; min-height:0 !important; max-width:100% !important; max-height:100% !important; object-fit:contain !important; display:block !important; margin:0 !important; padding:6px !important; box-sizing:border-box !important;}
+.hm-product-body {position:relative;z-index:1;background:#fffdf8;padding:12px;display:flex;flex-direction:column;gap:7px;flex:1;text-align:right;min-width:0;overflow-wrap:anywhere;}
+.hm-product-category {color:#657267;font-size:11px;letter-spacing:.2px;}
+.hm-product-name {font-size:14px;font-weight:700;line-height:1.45;color:#293c34;overflow-wrap:anywhere;}
+.hm-product-store {color:#6e786c;font-size:12px;overflow-wrap:anywhere;}
+.hm-product-price {font-size:21px;font-weight:700;color:#344b3b;margin-top:auto;}
+.hm-product-link {display:flex;align-items:center;justify-content:center;gap:6px;border:1px solid #b8c4b0;border-radius:8px;padding:8px;color:#3c573d !important;text-decoration:none !important;font-size:12px;font-weight:600;}
+.hm-product-link:hover {background:#e8ede1;}
+.hm-product-meta {font-size:11px;color:#657267;line-height:1.5;overflow-wrap:anywhere;}
+.hm-empty {border:1px dashed #d3d9cb;border-radius:12px;padding:24px;color:#657267;text-align:center;direction:rtl;background:#faf9f3;}
+.hm-product-note {font-size:12px;color:#657267;line-height:1.6;text-align:right;direction:rtl;margin:10px 0 0;}
+#room-upload {max-height:180px;}
+@media(max-width:950px){#workspace {flex-direction:column-reverse !important;}#chat-panel,#studio-panel {width:100% !important;min-width:0 !important;position:static;} }
+@media(max-width:500px){.hm-product-grid {grid-template-columns:repeat(auto-fit,minmax(140px,1fr));}.hm-product-image {height:135px !important;min-height:135px !important;max-height:135px !important;flex-basis:135px !important;}}
+"""
+
+CSS += """
+.hm-palette {direction:rtl;text-align:right;background:#faf9f3;border:1px solid #e4dfd4;border-radius:14px;padding:12px;}
+.hm-palette-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(80px,1fr));gap:9px;}
+.hm-palette-cell {min-width:0;text-align:center;}
+.hm-palette-color {height:64px;border:1px solid #00000014;border-radius:9px;}
+.hm-palette-cell strong {display:block;color:#53654e;font-size:12px;margin:7px 0 0;letter-spacing:.4px;}
+.hm-palette p {font-size:12px;line-height:1.5;color:#657267;margin:10px 0 0;}
+"""
+
 HEADER = """
 <header id="home-header" dir="ltr">
     <div><div class="eyebrow">HOMEMIND / DESIGN STUDIO</div>
@@ -101,20 +162,79 @@ HEADER = """
 </header>
 """
 
-CHAT_HEADING = """
-<div class="hm-section"><div><h2>הסטודיו האישי שלך</h2><p>דברי עם העוזר על עיצוב הבית שלך</p></div><span class="hm-status">עוזר עיצוב AI</span></div>
-"""
-SIDE_HEADING = """
-<div class="hm-section"><div><h2>החדר שלך</h2><p>תמונה אחת היא התחלה מצוינת</p></div></div>
-"""
-GUIDE = """
-<div class="hm-guide"><h3>איך מתחילים?</h3>
-<p><b>01.</b> צרפי תמונה של החדר או תארי אותו.</p>
-<p><b>02.</b> ספרי לנו על הסגנון שאת אוהבת ועל התקציב.</p>
-<p><b>03.</b> קבלי הדמיה והמלצות בצ׳אט. בקשי שינוי נוסף באותה שיחה.</p>
-<div class="hm-swatches" aria-hidden="true"><span style="background:#d4c3a7"></span><span style="background:#eae1ce"></span><span style="background:#96a28a"></span><span style="background:#52664e"></span><span style="background:#a67f5f"></span></div>
-<small>השראה עיצובית · גוונים טבעיים וחמים</small></div>
-"""
+ICONS = {
+    "palette": '<path d="M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1.5-3.3 2 2 0 0 1 1.5-3.3h2a3 3 0 0 0 3-3c0-4.6-4-8.4-9-8.4Z"/><circle cx="7.5" cy="11" r=".8"/><circle cx="10" cy="7" r=".8"/><circle cx="15" cy="7" r=".8"/>',
+    "chat": '<path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8A8.5 8.5 0 0 1 12.5 20a8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9H13a8.5 8.5 0 0 1 8 8z"/>',
+    "image": '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/>',
+    "bag": '<path d="M6 7h12l2 14H4L6 7Z"/><path d="M9 9V6a3 3 0 0 1 6 0v3"/>',
+    "link": '<path d="M13 5h6v6M19 5l-9 9"/><path d="M19 13v6H5V5h6"/>',
+}
+LABELS = {"sofa":"ספות", "rug":"שטיחים", "table":"שולחנות סלון", "lamp":"מנורות עמידה", "curtain":"וילונות", "armchair":"כורסאות", "shelf":"מדפים", "ceiling_lamp":"תאורת תקרה", "desk_lamp":"מנורות שולחן", "plant":"עציצים", "bed":"מיטות", "wall_art":"אמנות קיר", "mirror":"מראות", "chair":"כיסאות", "dining_table":"שולחנות אוכל", "cushion":"כריות", "accessory":"אקססוריז"}
+
+
+def _icon(name):
+    return '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' + ICONS[name] + '</svg>'
+
+
+def _heading(icon, title, subtitle):
+    return f'<div class="hm-section-title"><span class="hm-icon">{_icon(icon)}</span><div><h2>{escape(title)}</h2><p>{escape(subtitle)}</p></div></div>'
+
+
+def _safe_product_link(value):
+    if not isinstance(value, str) or len(value) > 4096 or any(ord(c) < 32 for c in value):
+        return None
+    try:
+        parsed = urlsplit(value)
+        if parsed.scheme == "https" and parsed.hostname and not parsed.username and not parsed.password:
+            return value
+    except ValueError:
+        pass
+    return None
+
+
+def _product_cards(plan_data):
+    if not plan_data:
+        return '<div class="hm-empty">כאן יוצגו המוצרים שהסוכן יבחר עבורך, כולל תמונות, מחירים וקישורים.</div>'
+    plan = DesignPlan.model_validate(plan_data)
+    cards = []
+    for item in plan.products:
+        image = '<span>אין תמונת מוצר זמינה</span>'
+        if not item.demo and is_product_thumbnail(item.image_url):
+            image = f'<img src="{escape(item.image_url, quote=True)}" alt="{escape(item.name, quote=True)}" loading="lazy" referrerpolicy="no-referrer">'
+        source = 'מוצר הדגמה · לא למכירה' if item.demo else (item.store or 'חנות לא ידועה')
+        link = ''
+        safe = _safe_product_link(item.url) if not item.demo else None
+        if safe:
+            host = urlsplit(safe).hostname or ''
+            label = 'למוצר בגוגל' if host == 'google.com' or host.startswith('www.google.') else 'למקור המוצר'
+            link = f'<a class="hm-product-link" href="{escape(safe, quote=True)}" target="_blank" rel="noopener noreferrer">{escape(label)} ↗</a>'
+        details = ' · '.join(escape(v) for v in (item.color, item.material, item.dimensions) if v)
+        cards.append(f'<article class="hm-product"><div class="hm-product-image">{image}</div><div class="hm-product-body"><div class="hm-product-category">{escape(LABELS.get(item.item_type,item.item_type))}</div><div class="hm-product-name">{escape(item.name)}</div><div class="hm-product-store">{escape(source)}</div><div class="hm-product-meta">{details}</div><div class="hm-product-price">{item.price:,.2f} ₪</div>{link}</div></article>')
+    note = 'מחירי הדגמה בלבד; אינם הצעות רכישה.' if plan.source == 'demo' else 'מחירים שנאספו מראש; אינם מעודכנים בזמן אמת.' if plan.source == 'snapshot' else 'מחירים מתוצאות החיפוש; אינם מאומתים בחנות.'
+    if plan.source != 'demo':
+        dates = sorted({p.collected_at[:10] for p in plan.products if p.collected_at})
+        if dates:
+            note += ' תאריך איסוף: ' + ', '.join(escape(d) for d in dates) + '.'
+        note += ' יש לבדוק מידה, זמינות, מחיר סופי ומשלוח. התמונות הן ממקור החיפוש.'
+    if plan.selection == 'alternatives':
+        note += ' אלה חלופות לבחירה, לא סל קניות מצטבר.'
+    return '<div class="hm-product-grid">' + ''.join(cards) + '</div><p class="hm-product-note">' + note + '</p>'
+
+
+def _studio_outputs(text, upload, display, state):
+    plan = state.get("plan")
+    original = None
+    if state.get("room_bytes"):
+        with Image.open(io.BytesIO(state["room_bytes"])) as room:
+            original = room.copy()
+    preview = state.get("preview_path")
+    if preview and not Path(preview).is_file():
+        preview = None
+    status = 'הדמיה רעיונית, לא צילום של המוצרים או אישור מידות.' if preview else 'ההדמיה תופיע כאן לאחר בקשת עיצוב עם תמונה.'
+    if preview and plan and not plan.get("render_path"):
+        status += ' ההדמיה אינה משויכת להצעת המוצרים הנוכחית.'
+    return text, upload, display, state, summary_html(plan), _product_cards(plan), original, preview, status, palette_html(plan, preview)
+
 
 def _search(item_type, max_budget):
     budget_text = "" if max_budget is None else str(max_budget)
@@ -129,7 +249,7 @@ def _search(item_type, max_budget):
 
 def _initial_state():
     return {"display": [], "history": [], "room_bytes": None,
-            "latest_image": None, "generated_files": []}
+            "latest_image": None, "generated_files": [], "plan": None, "preview_path": None}
 
 
 def _cleanup_state(state):
@@ -146,7 +266,7 @@ def _chat_turn(user_text, image_path, state):
     history = state["history"]
     user_text = (user_text or "").strip()
     if not user_text and not image_path:
-        return "", None, display, state
+        return _studio_outputs("", None, display, state)
     if not user_text:
         user_text = "נתחי את החדר, הציעי כיוון עיצובי והציגי הדמיה."
     display_text = ("📷 צורפה תמונה\n\n" if image_path else "") + user_text
@@ -155,6 +275,19 @@ def _chat_turn(user_text, image_path, state):
     generated_files = list(state.get("generated_files", []))
     generated_path = None
     image_error = None
+    proposal = None
+    proposal_count = 0
+
+    def capture_plan(name, arguments, result):
+        nonlocal proposal, proposal_count
+        try:
+            candidate = DesignPlan.from_tool(name, arguments, result)
+            if candidate is not None:
+                proposal = candidate
+                proposal_count += 1
+        except (ValueError, TypeError, KeyError):
+            print("DesignPlan: rejected invalid tool result")
+
     try:
         if image_path:
             room_bytes = prepare_room_image(image_path)
@@ -162,7 +295,7 @@ def _chat_turn(user_text, image_path, state):
             latest_image = None
     except (ValueError, OSError):
         gr.Warning("לא ניתן לעבד את התמונה. בחרי JPG, PNG או WEBP עד 5MB.")
-        return user_text, image_path, display, state
+        return _studio_outputs(user_text, image_path, display, state)
 
     def render_tool(prompt, base, products=None):
         nonlocal generated_path, latest_image, image_error
@@ -185,7 +318,7 @@ def _chat_turn(user_text, image_path, state):
                 latest_image = None
             generated_path = path
             generated_files.append(path)
-            return {"generated": True, "message": "The conceptual image is displayed in the chat. It is not a verified product photo or a precise floor plan."}
+            return {"generated": True, "message": "The conceptual image is displayed in the studio preview. It is not a verified product photo or a precise floor plan."}
         except VisualizationError as error:
             image_error = str(error)
         except (OSError, ValueError):
@@ -195,32 +328,59 @@ def _chat_turn(user_text, image_path, state):
     image_tool = render_tool if room_bytes else None
     try:
         if image_path:
-            answer, history = design_reply_with_image(user_text, image_path, history, image_tool=image_tool)
+            answer, history = design_reply_with_image(user_text, image_path, history, image_tool=image_tool, plan_sink=capture_plan)
         else:
-            answer, history = design_reply(user_text, history, image_tool=image_tool)
+            answer, history = design_reply(user_text, history, image_tool=image_tool, plan_sink=capture_plan)
     except OpenAIError as error:
         print("AI error:", type(error).__name__, getattr(error, "status_code", None))
         gr.Warning("אירעה שגיאה בחיבור לבינה המלאכותית. נסי שוב.")
-        return user_text, image_path, display, state
+        return _studio_outputs(user_text, image_path, display, state)
     except (ValueError, OSError):
         gr.Warning("לא ניתן לעבד את התמונה או הבקשה.")
-        return user_text, image_path, display, state
+        return _studio_outputs(user_text, image_path, display, state)
     if image_error and not generated_path:
         # A failed image request remains visible even if the language model is vague.
         if image_error not in answer:
             answer += "\n\n**ההדמיה לא נוצרה:** " + image_error
     display.append({"role": "user", "content": display_text})
-    if generated_path:
-        display.append({"role": "assistant", "content": {"path": generated_path, "alt_text": "הדמיית עיצוב החדר"}})
+    plan_data = None if image_path else state.get("plan")
+    if proposal is not None:
+        # A same-turn render is only associated with a proposal when it is
+        # unambiguous. Never attach old images to a new shopping proposal.
+        if generated_path and proposal.selection == "selected" and (proposal.source in ("online", "snapshot") or proposal_count == 1):
+            proposal.render_path = generated_path
+        plan_data = update_palette(proposal).model_dump(mode="json")
+    elif generated_path and plan_data:
+        # A new conceptual image is not proof it matches older selected products.
+        plan_data = update_palette(DesignPlan.model_validate(dict(plan_data, render_path=None, palette=[], palette_source=None))).model_dump(mode="json")
+    # The visible studio uses structured results, not duplicated markdown links.
+    # Keep the full model reply in history for follow-up questions.
+    if proposal is not None:
+        count = len(proposal.products)
+        if proposal.selection == "alternatives":
+            answer = f"מצאתי {count} חלופות. אפשר לראות את התמונות והמחירים בכרטיסי המוצרים."
+        else:
+            answer = f"בחרתי {count} פריטים במסגרת התקציב. תוכנית הרכישות והמחירים מופיעים בסטודיו."
+        if proposal.missing_categories:
+            answer += " לא נמצאו פריטים מתאימים בכל הקטגוריות; הפירוט מופיע בסיכום התקציב."
+        if generated_path:
+            answer += " ההדמיה החדשה מוכנה באזור לפני ואחרי."
+        elif image_error:
+            answer += " לא נוצרה הדמיה חדשה: " + image_error
+        elif not room_bytes:
+            answer += " ליצירת הדמיה אישית אפשר לצרף תמונת חדר."
+    elif generated_path:
+        answer = "ההדמיה החדשה מוכנה באזור לפני ואחרי. אפשר לבקש שינוי נוסף."
     display.append({"role": "assistant", "content": answer})
+    preview_path = generated_path or (None if image_path or proposal is not None else state.get("preview_path"))
     new_state = {"display": display, "history": history, "room_bytes": room_bytes,
-                 "latest_image": latest_image, "generated_files": generated_files}
-    return "", None, display, new_state
+                 "latest_image": latest_image, "generated_files": generated_files, "plan": plan_data, "preview_path": preview_path}
+    return _studio_outputs("", None, display, new_state)
 
 
 def _reset_chat(state):
     _cleanup_state(state)
-    return "", None, [], _initial_state()
+    return _studio_outputs("", None, [], _initial_state())
 
 
 def launch():
@@ -235,49 +395,40 @@ def launch():
                         if "type" in inspect.signature(gr.Chatbot).parameters
                         else {}
                     )
+                    plan_summary = gr.HTML(summary_html(None), elem_id="plan-summary")
                     with gr.Row(elem_id="workspace"):
-                        with gr.Column(scale=3, min_width=300, elem_id="chat-panel"):
-                            gr.HTML(CHAT_HEADING)
+                        with gr.Column(scale=1, min_width=300, elem_id="chat-panel"):
+                            gr.HTML(_heading("chat", "המעצבת האישית", "בקשי שינוי, ייעוץ או חבילת מוצרים"))
                             chatbot = gr.Chatbot(
-                                label="HomeMind AI",
-                                show_label=False,
-                                height="clamp(300px, calc(100dvh - 365px), 680px)",
-                                layout="bubble",
-                                rtl=True,
-                                elem_id="design-chat",
-                                placeholder="<div dir='rtl' style='text-align:center;padding:24px;color:#53654e'><h2>בואי נעצב את הבית שלך</h2><p>צרפי תמונה, ספרי לי מה תרצי לשנות וקבלי הדמיה כאן בצ׳אט.</p></div>",
+                                label="HomeMind AI", show_label=False, height=330,
+                                layout="bubble", rtl=True, elem_id="design-chat",
+                                placeholder="<div dir='rtl' style='text-align:center;padding:20px;color:#53654e'><h3>בואי נעצב את הבית שלך</h3><p>ספרי לי מה תרצי לשנות ובאיזה תקציב.</p></div>",
                                 **chatbot_options,
                             )
-                            user_text = gr.Textbox(
-                                label="מה תרצי לשנות בבית?",
-                                placeholder="למשל: אני רוצה סלון מודרני וחמים עד 3,000 שקל...",
-                                lines=2,
-                                elem_id="room-input",
-                            )
+                            user_text = gr.Textbox(label="מה תרצי לשנות?", placeholder="סלון מודרני וחמים עד 4,000 ₪...", lines=2, elem_id="room-input")
+                            with gr.Accordion("צירוף או החלפת תמונת החדר", open=True):
+                                room_image = gr.Image(label="תמונת החדר", type="filepath", sources=["upload"], height=160, elem_id="room-upload")
+                                gr.Markdown("התמונה נשלחת ל-Gemini לניתוח ול-Cloudflare אם מבקשים הדמיה.", elem_id="privacy-note")
                             with gr.Row():
-                                send_button = gr.Button("שליחת הודעה", variant="primary", elem_id="send-design", scale=2)
+                                send_button = gr.Button("שליחה  ↗", variant="primary", elem_id="send-design", scale=2)
                                 reset_button = gr.Button("שיחה חדשה", elem_id="new-design")
-                        with gr.Column(scale=1, min_width=270, elem_id="studio-panel"):
-                            gr.HTML(SIDE_HEADING)
-                            room_image = gr.Image(
-                                label="צרפי תמונה של החדר",
-                                type="filepath",
-                                sources=["upload"],
-                                height=200,
-                                elem_id="room-upload",
-                            )
-                            gr.Markdown("שליחת תמונה מאפשרת ל-Gemini לנתח אותה ול-Cloudflare ליצור הדמיה אוטומטית בעת בקשת שינוי. אפשר לבקש ייעוץ ללא הדמיה.", elem_id="privacy-note")
-                            gr.Markdown("ההדמיות להמחשה בלבד. מוצרים מהאינטרנט מוצגים עם מקור ומחיר מהחיפוש; הקטלוג המקומי הוא גיבוי להדגמה בלבד.", elem_id="demo-note")
-                            gr.HTML(GUIDE)
-                    gr.on(
-                        triggers=[send_button.click, user_text.submit],
-                        fn=_chat_turn,
-                        inputs=[user_text, room_image, state],
-                        outputs=[user_text, room_image, chatbot, state],
-                        concurrency_id="design-session", concurrency_limit=1,
-                    )
-                    reset_button.click(fn=_reset_chat, inputs=[state], outputs=[user_text, room_image, chatbot, state], concurrency_id="design-session", concurrency_limit=1)
-                    chatbot.clear(fn=_reset_chat, inputs=[state], outputs=[user_text, room_image, chatbot, state], concurrency_id="design-session", concurrency_limit=1)
+                        with gr.Column(scale=2, min_width=300, elem_id="studio-panel"):
+                            gr.HTML(_heading("image", "החדר שלך · לפני ואחרי", "תמונת החדר המקורי לצד ההדמיה האחרונה"))
+                            with gr.Row(elem_id="room-comparison"):
+                                original = gr.Image(label="לפני · החדר המקורי", interactive=False, height=300)
+                                preview = gr.Image(label="אחרי · הדמיית עיצוב", interactive=False, height=300)
+                            preview_status = gr.Markdown("ההדמיה תופיע כאן לאחר בקשת עיצוב עם תמונה.", elem_id="demo-note")
+                            gr.HTML(_heading("palette", "פלטת הצבעים שלך", "הגוונים של ההדמיה או הצעה לפי הסגנון והפריטים"))
+                            palette_panel = gr.HTML(palette_html(), elem_id="design-palette")
+                            gr.HTML(_heading("bag", "הפריטים שנבחרו", "תמונות, חנויות ומחירים במקום רשימת קישורים בצ׳אט"))
+                            product_cards = gr.HTML(_product_cards(None), elem_id="product-cards")
+                    outputs = [user_text, room_image, chatbot, state, plan_summary, product_cards, original, preview, preview_status, palette_panel]
+                    gr.on(triggers=[send_button.click, user_text.submit], fn=_chat_turn,
+                          inputs=[user_text, room_image, state], outputs=outputs,
+                          concurrency_id="design-session", concurrency_limit=1)
+                    reset_button.click(fn=_reset_chat, inputs=[state], outputs=outputs, concurrency_id="design-session", concurrency_limit=1)
+                    if hasattr(chatbot, "clear"):
+                        chatbot.clear(fn=_reset_chat, inputs=[state], outputs=outputs, concurrency_id="design-session", concurrency_limit=1)
                 with gr.Tab("חיפוש רגיל"):
                     item_type = gr.Textbox(label="סוג הרהיט", placeholder="למשל: ספה", elem_id="regular-type")
                     max_budget = gr.Number(label="תקציב מקסימלי בש״ח", precision=2)

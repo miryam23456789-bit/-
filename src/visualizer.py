@@ -109,7 +109,7 @@ def generate_room_design(room_bytes, prompt, products=None):
         "width": (None, str(width)), "height": (None, str(height)),
     }
     labels = {"sofa": "sofa", "rug": "rug", "table": "low coffee table or table set",
-              "lamp": "floor lamp", "curtain": "curtains", "armchair": "armchair", "shelf": "wall shelf"}
+              "lamp": "floor lamp", "curtain": "curtains", "armchair": "armchair", "shelf": "wall shelf", "ceiling_lamp":"ceiling light", "desk_lamp":"desk or table lamp", "plant":"potted plant", "bed":"bed", "wall_art":"wall art", "mirror":"mirror", "chair":"chair", "dining_table":"dining table", "cushion":"decorative cushion", "accessory":"decorative accessory"}
     if products:
         directions = []
         for index, product in enumerate(products, 1):
