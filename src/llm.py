@@ -88,7 +88,7 @@ class FurnitureAnalyzer:
 
         self._client = OpenAI(
             timeout=30.0,
-            max_retries=0
+            max_retries=2
         )
 
         self._messages = [

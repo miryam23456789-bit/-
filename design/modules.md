@@ -1,106 +1,189 @@
-﻿# HomeMind AI - חלוקת המערכת ל-4 מודולים עבור ה-MVP
+﻿
+# HomeMind AI – Module Design
 
-## 1. ממשק משתמש (UI)
-- **אחריות:** הצגת מסך קלט ופלט, קבלת סוג הרהיט והתקציב המרבי מהמשתמש והצגת תוצאת החיפוש.
-- **לא בתוך אחריות המודול:** ניתוח שפה, ניהול קטלוג או חישובי התאמה.
+## 1. Architecture
 
-## 2. עיבוד בקשה ושיחה (Chat/LLM)
-- **אחריות:** קבלת בקשת המשתמש וחילוץ נתונים ברורים וסטרוקטוריים: סוג פריט ותקציב מקסימלי.
-- במקרה של מידע חסר או לא ברור, המודול מבקש מהמשתמש דיוק.
+The application is divided into Python modules with separate
+responsibilities. AI is used for language understanding, design
+reasoning, semantic retrieval and image generation. Ordinary code
+is used for product retrieval, data validation and budget calculations.
 
-## 3. קטלוג מוצרים (Catalog)
-- **אחריות:** אחזקת וחיפוש קטלוג רהיטים מצומצם לפי שם המוצר, סוג הפריט, מחיר ושדות מידע נוספים זמינים.
-- המודול מחזיר רשימת מוצרים המתאימה לסוג הפריט המבוקש, מבלי להחליט איזה פריט מתאים לתקציב.
+## 2. Modules and Responsibilities
 
-## 4. התאמה וסינון תקציב (Matcher)
-- **אחריות:** סינון המוצרים שהוחזרו מהקטלוג לפי התקציב, בחירת מועמד אחד רלוונטי והפקת תשובת "לא נמצא מוצר מתאים" כאשר אין מועמד.
-- המודול אינו מחפש בקטלוג באופן ישיר ואינו מתקשר ישירות לממשק המשתמש.
+| Module | Responsibility |
+|---|---|
+| main.py | Application entry point. |
+| ui.py | Gradio interface, user interaction and display of results. |
+| chat.py | Initial structured request parsing and result formatting. |
+| catalog.py | Basic product catalog and item type normalization. |
+| matcher.py | Deterministic single-product budget matching. |
+| llm.py | LLM requests, conversation history, structured output, tool execution coordination and agent loop. |
+| tools.py | Product retrieval, filtering, scoring and bundle selection. |
+| rag.py | Knowledge loading, vector database management and semantic retrieval. |
+| visualizer.py | Room image preparation and conceptual visualization generation. |
+| design_plan.py | Structured design plan, product data, budget validation and palette representation. |
 
-## תרחיש 1: מציאת פריט יחיד בתוך תקציב
+## 3. Main Module Interfaces
 
-**מודולים משתתפים:** UI, Chat/LLM ו-Catalog, וכן Matcher לסיום תהליך הסינון.
+### main.py
 
-**זרימת המידע:**
+- `main() -> None`
+  Starts the application.
 
-1. המשתמש מזין דרך ה-UI סוג פריט ותקציב מקסימלי, לדוגמה: `ספה`, `1000 ש"ח`.
-2. ה-UI מעביר את הטקסט למודול Chat/LLM.
-3. Chat/LLM מחלץ את בקשת החיפוש למבנה ברור, לדוגמה: סוג פריט = `ספה`, תקציב מקסימלי = `1000`.
-4. Chat/LLM מעביר את סוג הפריט למודול Catalog לביצוע חיפוש.
-5. Catalog מחזיר ל-Matcher רשימת מוצרים, כולל שם ומחיר כל פריט.
-6. Matcher מסנן את המועמדים ומסיר מוצרים שמחירם גבוה מהתקציב.
-7. Matcher מחזיר דרך Chat/LLM ל-UI:
-   - פריט אחד מתאים שמחירו בתוך התקציב; לדוגמה, `ספה מודרנית - 700 ש"ח`.
-   - או הודעת `לא נמצא מוצר מתאים` כאשר אין מוצר שעומד בכל התנאים.
+### ui.py
 
-דוגמאות מהתרחיש:
+- `launch()`
+  Creates and launches the Gradio interface.
 
-| קלט המשתמש | תהליך הסינון | פלט ל-UI |
-|---|---|---|
-| ספה, תקציב 1000 ש"ח | Catalog מחזיר ספות; Matcher מוצא פריט במחיר 700 ש"ח | `ספה מודרנית - 700 ש"ח` |
-| שטיח, תקציב 200 ש"ח | Catalog מחזיר שטיחים; Matcher מוצא פריט במחיר 150 ש"ח | `שטיח מודרני - 150 ש"ח` |
-| ספה, תקציב 300 ש"ח | Catalog מחזיר ספות, אך כולן מעל 300 ש"ח | `לא נמצא מוצר מתאים בתוך התקציב` |
+### chat.py
 
-## ממשקים לתרחיש הראשון
+- `SearchRequest`
+  Represents a furniture search request.
+- `parse_search_request(user_text)`
+  Parses the initial structured input format.
+- `format_match_result(match)`
+  Converts a matching result into readable text.
 
-הממשקים ממומשים בקבצים שבתיקיית `src/`. מודול Chat/LLM משתמש בשלב זה במפענח דמה פשוט, וקטלוג המוצרים הוא נתוני דוגמה.
+### catalog.py
 
-### טיפוסי נתונים משותפים
+- `Product`
+  Represents a catalog product.
+- `normalize_item_type(item_type)`
+  Converts item names into supported categories.
+- `search_by_item_type(item_type)`
+  Returns products matching the requested category.
 
-- `Decimal`: מייצג מחירים ותקציבים באופן מדויק, כדי לא לסבול משגיאות עיגול של מספרים עשרוניים.
-- `list[...]`: רשימה של אובייקטים מאותו טיפוס.
-- `Optional[Product]`: מוצר בודד או `None` כאשר אין התאמה.
+### matcher.py
 
-### מודול ממשק משתמש — `src/ui.py`
+- `MatchResult`
+  Represents the result of a product match.
+- `find_one_within_budget(products, max_budget)`
+  Selects a matching product within the specified budget.
 
-- **`launch() -> None`**
-  - יוצר ממשק Gradio עם כותרת, שדות לסוג הרהיט ולתקציב, כפתור חיפוש ותיבת תוצאה.
-  - מפעיל את הממשק ופותח אותו אוטומטית בדפדפן.
-- בעת חיפוש, הממשק מעביר את הערכים למודול Chat/LLM, ומציג את תוצאת החיפוש או הודעת שגיאה למשתמש.
+### llm.py
 
-הממשק נמצא בקצה הקלט והפלט: הוא אינו מבצע חילוץ שפה, חיפוש קטלוג או סינון תקציב בעצמו.
+- `FurnitureRequest`
+  Structured representation of a furniture request.
+- `FurnitureAnalyzer.analyze(user_text)`
+  Analyzes natural-language requests.
+- `FurnitureAnalyzer.get_history()`
+  Provides conversation history.
+- `design_reply(user_text, history, image_tool, plan_sink)`
+  Handles text-based design conversations.
+- `design_reply_with_image(user_text, image_path, history, image_tool, plan_sink)`
+  Handles conversations with image input.
+- `agent_loop(client, messages, image_tool, plan_sink)`
+  Coordinates iterative model decisions and tool calls.
+- `execute_design_tool(tool_name, arguments)`
+  Dispatches requested design tools.
 
-### מודול עיבוד בקשה ושיחה — `src/chat.py`
+### tools.py
 
-- **`SearchRequest`**
-  - `item_type: str`: סוג הפריט המבוקש, למשל `ספה` או `rug`.
-  - `max_budget: Decimal`: התקציב המרבי של המשתמש.
-- **`parse_search_request(user_text: str) -> SearchRequest`**
-  - מפענח את הפורמט הפשוט `סוג|תקציב` ומחזיר את סוג הפריט ואת התקציב.
-  - מקבל סכום מספרי, וכן תוספות מטבע כגון `NIS` או `ש"ח`; מחזיר `ValueError` אם הקלט חסר או התקציב אינו מספר חיובי.
-- **`format_match_result(match: MatchResult) -> str`**
-  - ממיר תוצאת התאמה למלל להצגה; כאשר אין מוצר מחזיר `No matching item found within budget`.
+- `search_furniture(...)`
+  Searches for a furniture item within budget.
+- `search_bundle(...)`
+  Searches for a coordinated product bundle.
+- `search_saved_catalog(item_types, max_budget, style)`
+  Searches the saved product catalog.
+- `search_online_products(...)`
+  Retrieves online product candidates.
+- `search_online_bundle(...)`
+  Retrieves online product bundles.
 
-המבנה הרחב של בקשות וחומרים יכול להוסיף שדות נוספים בעתיד, כגון סגנון או מידות, מבלי לשנות את הממשקים הבסיסיים.
+### rag.py
 
-### מודול קטלוג מוצרים — `src/catalog.py`
+- `Chunk`
+  Represents a knowledge document segment.
+- `load_chunks()`
+  Loads knowledge segments.
+- `offline_stage()`
+  Builds the knowledge index.
+- `retrieve_chunks(query)`
+  Retrieves relevant knowledge segments.
+- `normalize_query(query)`
+  Prepares a query for semantic retrieval.
+- `online_stage(query)`
+  Demonstrates retrieval and answer generation.
 
-- **`Product`**
-  - `id: str`: מזהה ייחודי למוצר.
-  - `name: str`: שם המוצר להצגה.
-  - `item_type: str`: סוג הפריט, למשל `sofa` או `rug`.
-  - `price: Decimal`: מחיר המוצר.
-- **`search_by_item_type(item_type: str) -> list[Product]`**
-  - מחזיר מהמקטלוג את כל המוצרים מאותו סוג. בשלב זה נתמכים ספות ושטיחים, באנגלית ובעברית.
+### visualizer.py
 
-בשלבים הבאים ניתן להוסיף למוצר שדות כגון תמונה, מידות, זמינות ומקור יד-שנייה, ולרחיב את קריטריוני החיפוש בלי לשנות את תפקיד המודול.
+- `prepare_room_image(image_path)`
+  Prepares an uploaded room image.
+- `generate_room_design(room_bytes, prompt, products)`
+  Generates a conceptual design visualization.
+- `VisualizationError`
+  Represents visualization failures.
 
-### מודול התאמה וסינון תקציב — `src/matcher.py`
+### design_plan.py
 
-- **`MatchResult`**
-  - `product: Optional[Product]`: המוצר שנבחר, או `None` אם אף מוצר אינו מתאים.
-- **`find_one_within_budget(products: list[Product], max_budget: Decimal) -> MatchResult`**
-  - מקבל רשימת מוצרים מאותו סוג ובוחר את המוצר הראשון שמחירו אינו עולה על התקציב.
-  - אם אין התאמה מחזיר `MatchResult(product=None)`.
+- `PlanProduct`
+  Represents a selected product.
+- `DesignPlan`
+  Represents a structured design plan.
+- `DesignPlan.total`
+  Represents the total selected product cost.
+- `DesignPlan.remaining`
+  Represents the remaining budget.
+- `DesignPlan.validate_plan()`
+  Validates the plan.
+- `DesignPlan.from_tool(...)`
+  Constructs plan data from tool results.
+- `update_palette(plan)`
+  Updates the plan's palette information.
 
-## זרימת הממשקים בתרחיש הראשון
+## 4. Data Sources
 
-1. ממשק Gradio מקבל את סוג הרהיט ואת התקציב ומעביר אותם ל-Chat/LLM כטקסט גולמי.
-2. `Chat/LLM.parse_search_request()` מחלץ מהם `SearchRequest`, כלומר סוג פריט ותקציב.
-3. `Catalog.search_by_item_type()` מקבלת את `item_type` ומחזירה `list[Product]`.
-4. `Matcher.find_one_within_budget()` מקבלת את רשימת המוצרים ואת `max_budget` ומחזירה `MatchResult`.
-5. `Chat/LLM.format_match_result()` ממירה את התוצאה למלל, כולל שם ומחיר המוצר או הודעת אי-התאמה.
-6. ממשק Gradio מציג את המלל למשתמש.
+- Basic demonstration catalog in catalog.py.
+- Saved product data in product_catalog.json.
+- Interior design documents in knowledge/.
+- Local ChromaDB vector index.
+- External AI services accessed through APIs.
 
-להפעלת התרחיש מתוך תיקיית הפרויקט: `python -m src.main`. ממשק Gradio נפתח בדפדפן ומאפשר לבצע חיפושים נוספים באותה הרצה.
+## 5. Initial Scenario
 
-הממשקים שומרים על חלוקת האחריות בין המודולים, וניתן להרחיב אותם בהמשך עם שדות חיפוש כגון סגנון ומידות, ועם מידע נוסף בקטלוג כגון תמונות, זמינות ומקור יד-שנייה.
+The original MVP scenario searches for a single furniture
+item within a maximum budget.
+
+Original participating modules:
+
+UI, Chat, Catalog and Matcher.
+
+This scenario established the initial interfaces before
+introducing LLM-based processing.
+
+## 6. Current Design Workflow
+
+1. The user provides a request and optionally a room image.
+2. The UI forwards the request to the LLM component.
+3. The LLM interprets preferences and selects relevant tools.
+4. Product tools retrieve and filter catalog data.
+5. RAG provides relevant interior design knowledge.
+6. The application validates product costs and budget limits.
+7. The visualization component may generate a room concept.
+8. Structured design information is displayed through the UI.
+
+The agent may choose different tool sequences according
+to the user's request.
+
+## 7. Design Principles
+
+- Keep module responsibilities clear.
+- Use ordinary code for deterministic calculations.
+- Ground product information in the catalog.
+- Keep external API credentials outside version control.
+- Test existing scenarios after changes.
+- Update design documents before major implementation changes.
+
+## 8. Verification and Open Issues
+
+- The original search workflow remains active through the _search function in ui.py, using chat.py, catalog.py and matcher.py. Runtime testing is still required.
+- Review responsibilities within llm.py, tools.py and ui.py.
+- Review the separation between design data and presentation.
+- Verify budget enforcement across all product search paths.
+- Verify preservation of unchanged products during revisions.
+- Verify error handling and agent stopping conditions.
+- Run scenario-based and automated regression tests.
+
+This document describes the current module inventory and
+intended responsibilities. Detailed runtime behavior and
+acceptance criteria require further verification.

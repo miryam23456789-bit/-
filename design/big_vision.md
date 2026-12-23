@@ -1,5 +1,37 @@
-הבעיה והמוטיבציה
-אנשים רבים רוצים לעצב או לשדרג את ביתם, אך מתקשים להפוך השראה לתוכנית מעשית. התהליך כולל חיפוש רעיונות במקורות רבים, בחירת סגנון, התאמת רהיטים למידות החלל, השוואת מחירים וחיפוש חלופות יד שנייה. ללא ידע מקצועי או ליווי מתאים, התהליך עלול לגזול זמן רב ולהוביל להחלטות לא מתאימות ולרכישות יקרות.
-הקושי בולט במיוחד אצל אנשים המעוניינים בבית מעוצב בתקציב מוגבל, אך אינם יכולים או אינם מעוניינים להיעזר במעצבת פנים. מטרת הפרויקט היא להנגיש תהליך תכנון אישי, לחסוך זמן ולסייע בקבלת החלטות רכישה מושכלות.   הפתרון המוצע
-HomeMind AI הוא עוזר אישי לעיצוב הבית, המלווה את המשתמש משלב הצגת החלל ועד לבניית תוכנית עיצוב ורשימת קניות. המשתמש יעלה תמונות של החדר, ימסור מידות בסיסיות ויתאר בשיחה את הסגנון המועדף, התקציב והפריטים שברצונו לשמר או להחליף.
-המערכת תנתח את התמונות ואת העדפות המשתמש, תציע כיוון עיצובי ותאתר מוצרים מתוך קטלוג מוגדר לפי התאמה לסגנון, למידות ולתקציב. היא תציג אפשרויות חדשות ויד שנייה כאשר הנתונים זמינים, תשווה בין חלופות ותבנה סל קניות ותוכנית רכישה מסודרת. המשתמש יוכל לתת משוב ולבקש שינויים, והמערכת תעדכן את ההצעה בהתאם.   מיפוי הפתרון לכלי הנדסת AI   ראייה ממוחשבת (Computer Vision): ניתוח תמונות וזיהוי מאפייני החלל, רהיטים, צבעים ופריטים קיימים.   מודל שפה גדול (LLM): ניהול שיחה טבעית, הבנת בקשות, חילוץ העדפות ותקציב ושמירת ההקשר לאורך התהליך.   חיפוש סמנטי ו-Embeddings: איתור מוצרים לפי משמעות, מאפיינים וסגנון, גם כאשר תיאור המוצר שונה מניסוח המשתמש.   שליפה ממאגר מידע (RAG): ביסוס ההמלצות על פרטי מוצרים, מידות ומחירים מתוך קטלוג מוגדר.   אופטימיזציה ותכנון: שילוב ההמלצות עם חישובי מחיר ומגבלות כדי להרכיב סל קניות מתאים שאינו חורג מהתקציב.  
+
+# HomeMind AI – Big Vision
+
+## Problem
+
+People who want to redesign their homes often struggle to turn inspiration into a practical and affordable design plan. They spend time searching for products, comparing prices, matching furniture styles and making purchasing decisions without professional guidance.
+
+## Proposed Product
+
+HomeMind AI is a dedicated interior design assistant that transforms room photos, personal preferences and budget constraints into an actionable design and purchasing plan.
+
+## Target Users and Capabilities
+
+| User | Capabilities |
+|---|---|
+| Homeowners | Redesign rooms, explore styles and build purchasing plans. |
+| Renters | Improve existing spaces without major renovations. |
+| Budget-conscious customers | Compare affordable products, including second-hand alternatives when available. |
+| Interior designers | Generate initial concepts and compare design alternatives. |
+
+## Product Vision
+
+- Analyze room photographs and existing furniture.
+- Understand preferences through natural conversation.
+- Generate personalized interior design concepts.
+- Retrieve suitable products from trusted catalogs.
+- Build purchasing plans within budget and space constraints.
+- Generate visual simulations of redesigned rooms.
+- Update individual design elements based on feedback.
+- Compare alternatives and save design versions.
+- Export a complete interior design portfolio.
+
+## Why a Dedicated AI Application?
+
+Unlike a general-purpose AI conversation, HomeMind AI combines a controlled product catalog, interior design knowledge, deterministic budget validation and a structured design plan.
+
+The application maintains the plan as structured data, allowing users to review products, modify individual selections and receive consistent purchasing information without reconstructing the entire plan manually.
