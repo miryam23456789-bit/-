@@ -209,6 +209,7 @@ Rules:
 - In a compact room favor a compact sofa, a low rounded coffee table (never a dining table), a rug sized to the seating area and unobstructed circulation. Preserve the existing dining and kitchen layout unless expressly requested to change it. Use visual proportions from the photo, not invented dimensions.
 - Respect the combined budget.
 - Never invent a missing budget.
+- A request for a visualization alone is not a shopping request. Do not call a shopping tool or invent a budget just to generate a visual concept. If the user asks for purchases without a known budget, ask for a positive budget first.
 - Zero and negative budgets are invalid.
 - Use only the actual tool results for catalog recommendations.
 - Distinguish the total price from the available budget.
@@ -567,8 +568,19 @@ def agent_loop(client, messages, image_tool=None, plan_sink=None, current_plan=N
     if targeted:
         available_tools = [t for t in available_tools if t["function"]["name"] in
                            ("replace_saved_product", "search_knowledge")]
-    no_image = bool(re.search(r"בלי\s+הדמיה|ללא\s+הדמיה|אל\s+תיצ[ו]?ר|without (?:an? )?image|no image", latest_user, re.I))
+    no_image = bool(re.search(r"(?:בלי|ללא|לא\s+(?:צריך|צריכה|רוצה|מעוניינת|מעוניין))\s+הדמי{1,2}ה|אל\s+תיצ[ו]?ר|without (?:an? )?image|no image", latest_user, re.I))
     explicit_image = not no_image and bool(re.search(r"הדמיה|הדמייה|תעצב[י]?\s+לי\s+מחדש|תחדש[י]?\s+לי|redesign|render|visualization", latest_user, re.I))
+
+    # A personal room visualization requires a photo. Do not let the model
+    # turn a missing image into an unsolicited shopping plan or invented budget.
+    # A text-only redesign or a request explicitly declining an image is still allowed.
+    visualization_requested = not no_image and bool(re.search(
+        r"הדמי{1,2}ה|\brender(?:ing)?\b|\bvisuali[sz]ation\b", latest_user, re.I))
+    if visualization_requested and image_tool is None:
+        message = "כדי ליצור הדמיה אישית של הסלון, צרפי תמונה של החדר. "
+        if current_plan:
+            return message + "תוכנית הרכישות הקיימת נשארה ללא שינוי."
+        return message + "אם תרצי גם תוכנית רכישות, צייני את התקציב שלך."
 
     # The default path is local, so ordinary requests cannot accidentally consume live searches.
     fresh_requested = bool(re.search(r"חיפוש חי|חיפוש עדכני|מחיר(?:ים)? עדכנ|בזמן אמת|חפש[י]?\s+ב(?:גוגל|אינטרנט|רשת)|חפש[י]?.{0,25}באינטרנט|חיפוש באינטרנט|google shopping|live search|current prices|fresh search|עוד.{0,20}(?:באינטרנט|בגוגל|ברשת)", latest_user, re.I))
