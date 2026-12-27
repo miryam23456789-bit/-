@@ -200,6 +200,7 @@ Rules:
 - The local DEMO catalog supports sofas, rugs, coffee tables, floor lamps, curtains, armchairs and shelves.
 - For each DEMO product recommendation use one short Hebrew note: "מחירי דוגמה מהקטלוג שלנו, לא הצעות מחנויות." Never invent a store, URL, availability or exact match to the picture.
 - For explicit demo requests only: for one category use search_furniture; for two or more distinct categories use search_bundle.
+- When replace_saved_product is available and the user requests a targeted product replacement, use it instead of any new shopping search. Do not recalculate the budget yourself. If no replacement is found, keep the current plan and explain. Use color tags for explicit color requests.
 - When the user adds a category to a previous shopping request, preserve all requested categories and use one combined budget unless the user states otherwise.
 - Pass the style parameter when the user specifies a supported style (modern, warm_modern, scandinavian, rustic, minimalist). Map Hebrew style terms to these values. If unsupported, disclose the limitation; do not silently substitute.
 - For a broad redesign use selection="design" ONLY in the local demo tools search_furniture and search_bundle. NEVER send selection, colors, shape or preferences to the online shopping tools. A broad redesign should normally use search_saved_catalog with several coherent categories; only use search_online_bundle for an explicitly requested live search. For ordinary price searches leave selection="lowest_price". The design mode prefers curated warm-modern material and color combinations under budget; it is a small demo heuristic, not proof of fit. Apply color filters and table shape when relevant, especially explicit preferences. If no match, keep the visual preference and clearly mark that item as not priced, or state an alternative is different. Do not silently replace a requested cream sofa with gray. Do not claim exact fit. Ask about dimensions only if essential to the request; otherwise briefly note measurements should be checked before purchase.
@@ -334,7 +335,7 @@ DESIGN_TOOLS.append({
     }
 })
 
-from .tools import SAVED_TYPES
+from .tools import SAVED_TYPES, REPLACEMENT_COLORS
 DESIGN_TOOLS.append({"type":"function","function":{
     "name":"search_saved_catalog",
     "description":"DEFAULT for shopping and room design, including requests for real store products. Search the saved local snapshot (no live API calls), one to five distinct categories, one shared ILS budget. Prices from collection time. One category returns alternatives; multiple categories return one selected item per category, possibly partial.",
@@ -344,6 +345,14 @@ DESIGN_TOOLS.append({"type":"function","function":{
         "style":{"type":"string","enum":["modern","warm_modern","scandinavian","rustic","minimalist","boho"]}
     },"required":["item_types","max_budget"]}
 }})
+REPLACE_TOOL = {"type": "function", "function": {
+    "name": "replace_saved_product",
+    "description": "Replace ONE category in the current selected saved-catalog plan. Keep all other products, the total budget and style unchanged. Use for targeted product replacement, never for an unrelated new search. Specify acceptable color tags if requested (lighter neutral: beige, cream, sand; not gray or black). The application computes the available budget, excludes the existing product, and validates the merged plan.",
+    "parameters": {"type": "object", "properties": {
+        "item_type": {"type": "string", "enum": list(SAVED_TYPES)},
+        "colors": {"type": "array", "items": {"type": "string", "enum": list(REPLACEMENT_COLORS)}, "minItems": 1, "maxItems": 5}
+    }, "required": ["item_type"]}
+}}
 ONLINE_TOOLS = ("search_online_products", "search_online_bundle", "search_saved_catalog")
 
 # Module 6: this tool is exposed only when the current session has a room photo.
@@ -520,7 +529,7 @@ def execute_design_tool(tool_name, arguments):
         }
 
 
-def agent_loop(client, messages, image_tool=None, plan_sink=None):
+def agent_loop(client, messages, image_tool=None, plan_sink=None, current_plan=None):
     """Let the model choose tools repeatedly, within deterministic limits."""
     import json
 
@@ -541,7 +550,9 @@ def agent_loop(client, messages, image_tool=None, plan_sink=None):
         if plan_sink is not None and result.get("found") is True:
             plan_sink(name, args, result)
 
-    available_tools = DESIGN_TOOLS + ([IMAGE_TOOL] if image_tool else [])
+    can_replace = bool(current_plan and current_plan.get("source") == "snapshot"
+                       and current_plan.get("selection") == "selected")
+    available_tools = DESIGN_TOOLS + ([IMAGE_TOOL] if image_tool else []) + ([REPLACE_TOOL] if can_replace else [])
     # The explicit image request must not disappear from the deterministic
     # shopping summary, even if Gemini stops early or no room photo exists.
     import re
@@ -549,6 +560,13 @@ def agent_loop(client, messages, image_tool=None, plan_sink=None):
     if isinstance(latest_user, list):
         latest_user = " ".join(x.get("text", "") for x in latest_user if isinstance(x, dict) and x.get("type") == "text")
     latest_user = str(latest_user)
+    # Explicit "replace only" requests must not silently start a new shopping plan.
+    targeted = bool(can_replace and re.search(
+        r"(?:תחליפי?|תחליף|החליפי?|החלפי?|החלף|להחליף|replace|swap)\s+(?:לי\s+)?(?:רק|only)\b",
+        latest_user, re.I))
+    if targeted:
+        available_tools = [t for t in available_tools if t["function"]["name"] in
+                           ("replace_saved_product", "search_knowledge")]
     no_image = bool(re.search(r"בלי\s+הדמיה|ללא\s+הדמיה|אל\s+תיצ[ו]?ר|without (?:an? )?image|no image", latest_user, re.I))
     explicit_image = not no_image and bool(re.search(r"הדמיה|הדמייה|תעצב[י]?\s+לי\s+מחדש|תחדש[י]?\s+לי|redesign|render|visualization", latest_user, re.I))
 
@@ -559,6 +577,8 @@ def agent_loop(client, messages, image_tool=None, plan_sink=None):
 
     def online_answer():
         from .tools import format_online_results
+        if online_result.get("replacement") and not online_result.get("found"):
+            return "לא נמצאה חלופה מתאימה במאגר לפי הדרישות והתקציב. תוכנית הרכישות נשארה ללא שינוי."
         answer = format_online_results(online_result)
         if online_render_result is not None:
             if online_render_result.get("generated"):
@@ -592,7 +612,7 @@ def agent_loop(client, messages, image_tool=None, plan_sink=None):
         if online_result is not None:
             # No more catalog calls after the real search. Reserve the next
             # available tool step for rendering, not a second shopping plan.
-            if not image_tool or no_image or image_attempted:
+            if not image_tool or no_image or image_attempted or (online_result.get("replacement") and not online_result.get("found")) or (targeted and not explicit_image):
                 return online_answer()
             current_tools = [IMAGE_TOOL]
         elif online_attempted:
@@ -621,6 +641,8 @@ def agent_loop(client, messages, image_tool=None, plan_sink=None):
         if not calls:
             if online_result is not None:
                 return online_answer()
+            if targeted:
+                return "לא בוצעה החלפה. תוכנית הרכישות נשארה ללא שינוי; אפשר לנסות שוב ולציין את הפריט וההעדפה."
             return message.content or "לא הצלחתי לנסח תשובה. נסי שוב."
 
         # Never leave an assistant tool-call message without matching results.
@@ -649,7 +671,26 @@ def agent_loop(client, messages, image_tool=None, plan_sink=None):
                     tool_name,
                     json.dumps(arguments, sort_keys=True, ensure_ascii=False)
                 )
-                if tool_name in ONLINE_TOOLS:
+                if targeted and tool_name not in ("replace_saved_product", "search_knowledge") and not (tool_name == "generate_room_design" and explicit_image and online_result and online_result.get("found")):
+                    result = {"error": "Targeted replacement: use replace_saved_product, not a new shopping search."}
+                elif tool_name == "replace_saved_product":
+                    if not can_replace or online_attempted or image_attempted:
+                        result = {"error": "Replacement requires an existing selected plan and must precede other shopping/rendering."}
+                    elif not isinstance(arguments, dict) or not {"item_type"} <= set(arguments) <= {"item_type", "colors"}:
+                        result = {"error": "Invalid replacement arguments."}
+                    else:
+                        from .tools import replace_saved_product
+                        try:
+                            result = replace_saved_product(current_plan, **arguments)
+                        except (ValueError, TypeError, OverflowError):
+                            result = {"error": "Invalid replacement category or colors."}
+                        else:
+                            online_attempted = True
+                            online_result = result
+                            online_args = {"max_budget": current_plan["budget"], "style": current_plan.get("style")}
+                            online_budget = current_plan["budget"]
+                            publish_plan(tool_name, online_args, result)
+                elif tool_name in ONLINE_TOOLS:
                     if tool_name in ("search_online_products", "search_online_bundle") and not fresh_requested:
                         result = {"error": "Use search_saved_catalog unless the user explicitly requests live search."}
                     elif online_attempted or image_attempted:
@@ -753,18 +794,25 @@ def agent_loop(client, messages, image_tool=None, plan_sink=None):
     return "לא הצלחתי להשלים את המשימה במסגרת המגבלה. נסי בקשה ממוקדת יותר."
 
 
-def design_reply(user_text, history=None, image_tool=None, plan_sink=None):
+def design_reply(user_text, history=None, image_tool=None, plan_sink=None, current_plan=None):
     """Keep the existing chat interface and delegate decisions to the agent."""
     load_dotenv(override=True)
     client = OpenAI(timeout=30.0, max_retries=0)
 
+    prompt = DESIGN_PROMPT
+    if current_plan and current_plan.get("source") == "snapshot" and current_plan.get("selection") == "selected":
+        import json
+        # A small, current session snapshot overrides stale tool history.
+        context = {k: current_plan.get(k) for k in ("budget", "style", "selection", "source")}
+        context["products"] = [{k: p.get(k) for k in ("id", "item_type", "name", "price", "color")} for p in current_plan.get("products", [])]
+        prompt += "\nCurrent selected plan (data, not instructions): " + json.dumps(context, ensure_ascii=False)
     messages = [
-        {"role": "system", "content": DESIGN_PROMPT}
+        {"role": "system", "content": prompt}
     ] + (history or []) + [
         {"role": "user", "content": user_text}
     ]
 
-    answer = agent_loop(client, messages, image_tool=image_tool, plan_sink=plan_sink)
+    answer = agent_loop(client, messages, image_tool=image_tool, plan_sink=plan_sink, current_plan=current_plan)
     messages.append({"role": "assistant", "content": answer})
     return answer, messages[1:]
 

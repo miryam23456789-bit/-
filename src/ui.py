@@ -277,14 +277,16 @@ def _chat_turn(user_text, image_path, state):
     image_error = None
     proposal = None
     proposal_count = 0
+    replaced_category = None
 
     def capture_plan(name, arguments, result):
-        nonlocal proposal, proposal_count
+        nonlocal proposal, proposal_count, replaced_category
         try:
             candidate = DesignPlan.from_tool(name, arguments, result)
             if candidate is not None:
                 proposal = candidate
                 proposal_count += 1
+                replaced_category = result.get("replaced_category") if result.get("replacement") else None
         except (ValueError, TypeError, KeyError):
             print("DesignPlan: rejected invalid tool result")
 
@@ -330,7 +332,7 @@ def _chat_turn(user_text, image_path, state):
         if image_path:
             answer, history = design_reply_with_image(user_text, image_path, history, image_tool=image_tool, plan_sink=capture_plan)
         else:
-            answer, history = design_reply(user_text, history, image_tool=image_tool, plan_sink=capture_plan)
+            answer, history = design_reply(user_text, history, image_tool=image_tool, plan_sink=capture_plan, current_plan=state.get("plan"))
     except OpenAIError as error:
         print("AI error:", type(error).__name__, getattr(error, "status_code", None))
         gr.Warning("אירעה שגיאה בחיבור לבינה המלאכותית. נסי שוב.")
@@ -357,7 +359,10 @@ def _chat_turn(user_text, image_path, state):
     # Keep the full model reply in history for follow-up questions.
     if proposal is not None:
         count = len(proposal.products)
-        if proposal.selection == "alternatives":
+        if replaced_category:
+            from .tools import SAVED_LABELS
+            answer = f"החלפתי את הפריט בקטגוריה {SAVED_LABELS.get(replaced_category, replaced_category)}. יתר הפריטים נשמרו והתקציב הכולל נשאר ללא שינוי."
+        elif proposal.selection == "alternatives":
             answer = f"מצאתי {count} חלופות. אפשר לראות את התמונות והמחירים בכרטיסי המוצרים."
         else:
             answer = f"בחרתי {count} פריטים במסגרת התקציב. תוכנית הרכישות והמחירים מופיעים בסטודיו."

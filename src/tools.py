@@ -327,7 +327,7 @@ def _snapshot_quality(row, living_bundle):
     return True, "", dimensions
 
 
-def search_saved_catalog(item_types, max_budget, style=None):
+def search_saved_catalog(item_types, max_budget, style=None, *, colors=None, exclude_ids=(), living_context=False):
     """One to five categories; select under a shared budget from the saved snapshot."""
     import json
     from pathlib import Path
@@ -378,7 +378,7 @@ def search_saved_catalog(item_types, max_budget, style=None):
             result += 2 * bool(set(row["material_tags"]) & {"oak", "wood", "linen"})
         return result
     groups = {k: [] for k in item_types}
-    living_bundle = "rug" in item_types and bool({"sofa", "table"} & set(item_types))
+    living_bundle = "rug" in item_types and (living_context or bool({"sofa", "table"} & set(item_types)))
     quality_rejected = {"rental": 0, "small_living_rug": 0}
     seen = set()
     for row in data["products"]:
@@ -386,7 +386,7 @@ def search_saved_catalog(item_types, max_budget, style=None):
             continue
         if not all(isinstance(row.get(k),str) and row[k].strip() for k in ("id","name","store")):
             continue
-        if row["id"] in seen or not safe_link(row.get("url")) or not safe_link(row.get("image_url")):
+        if row["id"] in seen or row["id"] in exclude_ids or not safe_link(row.get("url")) or not safe_link(row.get("image_url")):
             continue
         if type(row.get("price")) not in (int,float):
             continue
@@ -405,6 +405,8 @@ def search_saved_catalog(item_types, max_budget, style=None):
         item.update(name=row["name"][:300], store=row["store"][:150], price=float(price),
                     demo=False, source="google_shopping_snapshot", collected_at=str(row.get("collected_at") or "")[:40],
                     styles=tags(row,"styles"), color_tags=tags(row,"color_tags"), material_tags=tags(row,"material_tags"))
+        if colors and not set(colors).intersection(item["color_tags"]):
+            continue
         item.update(color=", ".join(item["color_tags"]), material=", ".join(item["material_tags"]), dimensions=dimensions)
         groups[row["item_type"]].append((score(item),price,item))
     print("Saved catalog loaded:", len(data["products"]), "Matching candidates:", {k:len(v) for k,v in groups.items()})
@@ -433,6 +435,57 @@ def search_saved_catalog(item_types, max_budget, style=None):
     missing = [k for k in item_types if k not in {p["item_type"] for p in selected}]
     return {"found":True,"source":"snapshot","bundle":True,"partial":bool(missing),
             "missing_categories":missing,"products":selected,"total_price":float(total),"remaining_budget":float(budget-total)}
+
+
+# Allowed title-derived color tags for replacing an existing selected product.
+REPLACEMENT_COLORS = ("beige", "cream", "white", "sand", "taupe", "gray", "black", "brown", "green", "olive", "blue", "navy", "pink", "red", "gold", "yellow", "terracotta", "natural wood", "brass")
+
+
+def replace_saved_product(current_plan, item_type, colors=None):
+    """Replace one product in the stored plan, using the remaining shared budget.
+
+    The existing plan comes from session state, never from model arguments.
+    No matching replacement leaves the original plan unchanged.
+    """
+    from .design_plan import DesignPlan, PlanProduct
+    def failure(reason):
+        return {"found": False, "source": "snapshot", "replacement": True,
+                "products": [], "reason": reason}
+    if not isinstance(item_type, str) or item_type not in SAVED_TYPES:
+        raise ValueError("Unknown replacement category.")
+    if colors is not None and (not isinstance(colors, list) or not 1 <= len(colors) <= 5
+            or any(not isinstance(c, str) or c not in REPLACEMENT_COLORS for c in colors)):
+        raise ValueError("Invalid replacement colors.")
+    if not current_plan:
+        return failure("no_selected_plan")
+    plan = DesignPlan.model_validate(current_plan)
+    if plan.source != "snapshot" or plan.selection != "selected":
+        return failure("no_selected_plan")
+    old = next((p for p in plan.products if p.item_type == item_type), None)
+    if old is None or not old.id:
+        return failure("category_not_selected")
+    retained = [p for p in plan.products if p.item_type != item_type]
+    available = plan.budget - sum((p.price for p in retained), Decimal("0"))
+    result = search_saved_catalog([item_type], available, plan.style, colors=colors,
+                                  exclude_ids=(old.id,),
+                                  living_context=bool({"sofa", "table"} & {p.item_type for p in retained}))
+    if not result.get("found"):
+        return failure(result.get("reason", "no_budget_matches"))
+    candidate = result["products"][0]
+    replacement = PlanProduct.model_validate(candidate)
+    # Preserve order, identities and prices of every other selected product.
+    products = [replacement if p.item_type == item_type else p for p in plan.products]
+    updated = DesignPlan(budget=plan.budget, style=plan.style, source="snapshot",
+                         products=products, missing_categories=plan.missing_categories)
+    rows = [p.model_dump(mode="json") for p in updated.products]
+    for row in rows:
+        row["price"] = float(row["price"])
+    return {"found": True, "source": "snapshot", "bundle": True, "replacement": True,
+            "replaced_category": item_type, "old_product_id": old.id,
+            "partial": bool(updated.missing_categories),
+            "missing_categories": updated.missing_categories, "products": rows,
+            "total_price": float(updated.total), "remaining_budget": float(updated.remaining)}
+
 
 def format_online_results(result):
     """Render provider fields deterministically instead of letting the LLM invent URLs."""
